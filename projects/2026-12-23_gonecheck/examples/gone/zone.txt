@@ -1,0 +1,13 @@
+$ORIGIN example.com.
+$TTL 3600
+@        IN SOA   ns1 hostmaster 2026122301 7200 3600 1209600 3600
+         IN NS    ns1
+         IN MX    10 mx1
+         IN TXT   "v=spf1 mx -all"
+ns1      IN A     192.0.2.2
+mx1      IN A     192.0.2.3
+www      IN A     192.0.2.10
+new-shop IN A     192.0.2.30
+shop     IN CNAME new-shop
+help     IN CNAME shop
+archive.old-crm IN A 192.0.2.31

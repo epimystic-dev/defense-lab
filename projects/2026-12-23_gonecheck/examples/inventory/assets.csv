@@ -1,0 +1,5 @@
+Hostname,FQDN,IP Address,Status,Owner,Notes
+old-crm,old-crm.example.com,192.0.2.20,Decommissioned,sales systems,
+new-shop,new-shop.example.com,192.0.2.30,In use,sales systems,replaces old-crm
+fax-gw,fax-gw.example.com,192.0.2.10,Retired,office services,
+www,www.example.com,192.0.2.10,In use,web team,took the address of fax-gw

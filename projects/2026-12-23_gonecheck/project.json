@@ -1,0 +1,13 @@
+{
+  "name": "gonecheck",
+  "slug": "2026-12-23_gonecheck",
+  "kind": "linter",
+  "one_liner": "Is a retired system really gone? Looks for its names in saved DNS zones, job lists, logins, configuration and inventories - 12 rules against NIST SP 800-81r3, SP 800-53, CIS Controls v8, OWASP WSTG and CWE.",
+  "problem": "A system is declared retired while its DNS name, aliases, scheduled jobs, SSH keys and accounts stay behind. A stale name can be answered by whoever gets the address or the hosting next, a leftover key still opens a login, and a forgotten job keeps sending data. Administrators look for leftovers with a text search, which misses alias chains and address ranges and cannot tell 'gone' from 'misspelled'. gonecheck reads files the operator has saved, reports what is still live, only switched off, or cannot be decided, and never calls a name gone that no file has ever shown. It connects to nothing.",
+  "language": "python",
+  "test_cmd": "python -m unittest discover -s tests",
+  "build_cmd": "python -m pip install -e .",
+  "deps": [],
+  "license": "MIT",
+  "clean_room": "File formats follow RFC 1035 and the public manual pages of cron, systemctl and sshd. Controls are cited from the public text of NIST SP 800-53 Rev. 5, SP 800-53A Rev. 5, SP 800-81r3, NISTIR 7966, CIS Controls v8, OWASP WSTG v4.2, CWE and RFC 4592. The order of the questions comes from the works named in DERIVATION.md, restated in original words. No code or rule text of another tool was read, vendored or mirrored."
+}

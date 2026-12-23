@@ -1,0 +1,9 @@
+{
+  "retired": [["old-crm.example.com", "old-crm", "192.0.2.20"]],
+  "kept": [
+    {"name": "archive.old-crm.example.com", "owner": "records team",
+     "until": "2031-12-31", "why": "invoices must be kept"}
+  ],
+  "shutdown_work": ["crm-export"],
+  "not_part_of_it": []
+}

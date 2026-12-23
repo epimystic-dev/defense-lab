@@ -1,0 +1,2 @@
+# m h dom mon dow command
+15 2 * * *  /usr/local/bin/backup-all

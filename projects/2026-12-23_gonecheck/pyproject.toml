@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gonecheck"
+version = "0.1.0"
+description = "Is a retired system really gone? Looks for its names in saved DNS zones, job lists, logins, configuration and inventories - 12 rules against NIST SP 800-81r3, SP 800-53, CIS Controls v8, OWASP WSTG and CWE."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+keywords = ["decommissioning", "retirement", "inventory", "dns", "zone-file", "crontab", "ssh-keys", "audit", "linter", "offline"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+]
+
+[project.scripts]
+gonecheck = "gonecheck.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["gonecheck*"]
+exclude = ["tests*", "examples*"]
