@@ -7,6 +7,7 @@ from typing import Iterable
 
 from .parse import parse_text
 from .rules import run_all
+from .textio import UnreadableText, read_text
 from .types import Finding, Options, ScanResult, Severity, Verdict
 from .verdict import compute_verdict
 
@@ -42,13 +43,12 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
 
 
 def scan_file(path: str, options: Options) -> ScanResult:
-    """Scan one file. IO errors become a single HIGH finding so the
-    verdict rollup stays uniform.
+    """Scan one file. IO errors and files that are not text become a
+    single HIGH finding so the verdict rollup stays uniform.
     """
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-    except OSError as e:
+        content, note = read_text(path)
+    except (OSError, UnreadableText) as e:
         return ScanResult(
             findings=[Finding(
                 rule_id="SSH-000",
@@ -65,7 +65,23 @@ def scan_file(path: str, options: Options) -> ScanResult:
             verdict=Verdict.UNHEALTHY,
             error=str(e),
         )
-    return scan_text(content, path, options)
+    r = scan_text(content, path, options)
+    if note.startswith("UTF-8") and (options.strict or options.include_info):
+        r.findings.insert(0, Finding(
+            rule_id="SSH-000",
+            severity=Severity.INFO,
+            message=(
+                "the file starts with a byte-order mark; if this is the"
+                " live file, sshd rejects line 1"
+            ),
+            directive="",
+            line=1,
+            path=path,
+            hint="save the live file as UTF-8 without a byte-order mark",
+            citation="",
+        ))
+        r.verdict = compute_verdict(r.findings, r.files_scanned, options)
+    return r
 
 
 def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:

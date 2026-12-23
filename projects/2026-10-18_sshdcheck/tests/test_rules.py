@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
+import re
 import unittest
+from unittest import mock
 
+from sshdcheck import rules
 from sshdcheck.parse import parse_text
-from sshdcheck.rules import REGISTRY, run_all
+from sshdcheck.rules import REGISTRY, Rule, run_all
 from sshdcheck.types import Options, Severity
 
-from tests.support import scan_string, rule_ids
+from tests.support import fixture_path, scan_string, rule_ids
+
+
+def _of(rule_id, text, options=Options(include_info=True)):
+    """(severity, message) of every finding of one rule."""
+    return [(f.severity, f.message) for f in scan_string(text, options)
+            if f.rule_id == rule_id]
+
+
+def _severities(rule_id, text):
+    return [severity for severity, _message in _of(rule_id, text)]
+
+
+def _fixture(name):
+    with open(fixture_path(name), "r", encoding="utf-8") as f:
+        return f.read()
 
 
 class Ssh001Tests(unittest.TestCase):
@@ -33,6 +51,11 @@ class Ssh001Tests(unittest.TestCase):
         text = "PermitRootLogin forced-commands-only\n"
         self.assertNotIn("SSH-001", rule_ids(scan_string(text)))
 
+    def test_forced_commands_only_is_info(self):
+        self.assertEqual(
+            _severities("SSH-001", "PermitRootLogin forced-commands-only\n"),
+            [Severity.INFO])
+
 
 class Ssh002Tests(unittest.TestCase):
     def test_yes_fires_high(self):
@@ -47,6 +70,45 @@ class Ssh002Tests(unittest.TestCase):
             "SSH-002",
             rule_ids(scan_string("PasswordAuthentication no\n")))
 
+    def test_ways_to_write_no_are_clean(self):
+        for text in (
+            "PasswordAuthentication=no\n",
+            "PasswordAuthentication = no\n",
+            'PasswordAuthentication "no"\n',
+            "PasswordAuthentication no # note\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_of("SSH-002", text), [])
+
+    def test_authentication_methods_without_a_password_is_clean(self):
+        for methods in (
+            "publickey",
+            "publickey,publickey hostbased",
+            '"publickey" "gssapi-with-mic"',
+        ):
+            with self.subTest(methods=methods):
+                self.assertEqual(
+                    _of("SSH-002", "authenticationmethods " + methods + "\n"),
+                    [])
+
+    def test_authentication_methods_with_a_password_still_fires(self):
+        for methods in (
+            "any",
+            "publickey,password",
+            "publickey password",
+            "publickey keyboard-interactive:pam",
+            "",
+        ):
+            with self.subTest(methods=methods):
+                self.assertEqual(
+                    _severities(
+                        "SSH-002", "AuthenticationMethods " + methods + "\n"),
+                    [Severity.HIGH])
+
+    def test_explicit_yes_fires_despite_authentication_methods(self):
+        text = "AuthenticationMethods publickey\nPasswordAuthentication yes\n"
+        self.assertEqual(_severities("SSH-002", text), [Severity.HIGH])
+
 
 class Ssh003Tests(unittest.TestCase):
     def test_yes_fires(self):
@@ -56,6 +118,16 @@ class Ssh003Tests(unittest.TestCase):
 
     def test_absent_is_clean(self):
         self.assertNotIn("SSH-003", rule_ids(scan_string("")))
+
+    def test_comment_after_the_value_does_not_hide_it(self):
+        for rule_id, keyword in (
+            ("SSH-003", "PermitEmptyPasswords"),
+            ("SSH-005", "X11Forwarding"),
+            ("SSH-009", "HostbasedAuthentication"),
+        ):
+            with self.subTest(keyword=keyword):
+                self.assertIn(rule_id, rule_ids(
+                    scan_string(keyword + " yes # temporary\n")))
 
 
 class Ssh004Tests(unittest.TestCase):
@@ -238,10 +310,28 @@ class Ssh011Tests(unittest.TestCase):
         self.assertNotIn("SSH-011", rule_ids(scan_string(text)))
 
     def test_prefix_modifier_is_info_only(self):
-        f = [x for x in scan_string("Ciphers -aes128-cbc\n")
-             if x.rule_id == "SSH-011"]
-        self.assertTrue(f)
-        self.assertEqual(f[0].severity, Severity.INFO)
+        self.assertEqual(
+            _severities("SSH-011", "Ciphers -aes128-cbc\n"), [Severity.INFO])
+
+    def test_equals_sign_does_not_hide_the_list(self):
+        self.assertEqual(
+            _severities("SSH-011", "Ciphers=3des-cbc\n"), [Severity.HIGH])
+
+    def test_every_weak_cipher_is_high(self):
+        for name in (
+            "3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc",
+            "rijndael-cbc@lysator.liu.se", "blowfish-cbc", "cast128-cbc",
+            "arcfour", "arcfour128", "arcfour256",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    _severities("SSH-011", "Ciphers " + name + "\n"),
+                    [Severity.HIGH])
+
+    def test_unknown_cipher_is_medium(self):
+        self.assertEqual(
+            _severities("SSH-011", "Ciphers made-up-cipher\n"),
+            [Severity.MEDIUM])
 
 
 class Ssh012Tests(unittest.TestCase):
@@ -258,6 +348,22 @@ class Ssh012Tests(unittest.TestCase):
             "SSH-012",
             rule_ids(scan_string("MACs hmac-sha2-512-etm@openssh.com\n")))
 
+    def test_every_weak_family_is_high(self):
+        for name in (
+            "hmac-md5", "hmac-md5-96-etm@openssh.com", "hmac-sha1",
+            "hmac-sha1-96", "hmac-sha1-etm@openssh.com", "hmac-ripemd160",
+            "hmac-ripemd160@openssh.com", "umac-64-etm@openssh.com",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    _severities("SSH-012", "MACs " + name + "\n"),
+                    [Severity.HIGH])
+
+    def test_unknown_mac_is_medium(self):
+        self.assertEqual(
+            _severities("SSH-012", "MACs hmac-sha3-512\n"),
+            [Severity.MEDIUM])
+
 
 class Ssh013Tests(unittest.TestCase):
     def test_group1_sha1_fires_high(self):
@@ -269,6 +375,67 @@ class Ssh013Tests(unittest.TestCase):
         self.assertNotIn(
             "SSH-013",
             rule_ids(scan_string("KexAlgorithms curve25519-sha256\n")))
+
+    def test_every_weak_method_is_high(self):
+        for name in (
+            "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1",
+            "diffie-hellman-group-exchange-sha1", "rsa1024-sha1",
+            "gss-group1-sha1-x", "gss-group14-sha1-x", "gss-gex-sha1-x",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    _severities("SSH-013", "KexAlgorithms " + name + "\n"),
+                    [Severity.HIGH])
+
+    def test_unknown_method_is_medium(self):
+        for name in (
+            "curve448-sha512", "diffie-hellman-group15-sha512",
+            "rsa2048-sha256",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    _severities("SSH-013", "KexAlgorithms " + name + "\n"),
+                    [Severity.MEDIUM])
+
+    def test_weak_and_unknown_names_are_reported_apart(self):
+        f = _of("SSH-013", "KexAlgorithms curve25519-sha256,"
+                "diffie-hellman-group1-sha1,curve448-sha512\n")
+        self.assertEqual(
+            [severity for severity, _ in f], [Severity.HIGH, Severity.MEDIUM])
+        self.assertTrue(f[0][1].endswith(": diffie-hellman-group1-sha1"))
+        self.assertTrue(f[1][1].endswith(": curve448-sha512"))
+
+    def test_names_behind_plus_and_caret_are_judged(self):
+        for prefix in "+^":
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    _severities("SSH-013", "KexAlgorithms " + prefix
+                                + "diffie-hellman-group1-sha1\n"),
+                    [Severity.HIGH, Severity.INFO])
+                self.assertEqual(
+                    _severities("SSH-013", "KexAlgorithms " + prefix
+                                + "curve25519-sha256\n"),
+                    [Severity.INFO])
+
+
+class PublishedConfigurationTests(unittest.TestCase):
+    def test_mozilla_modern_block_is_accepted(self):
+        ids = rule_ids(scan_string(
+            _fixture("mozilla_modern_sshd_config"),
+            Options(include_info=True)))
+        for rule_id in ("SSH-001", "SSH-002", "SSH-011", "SSH-012",
+                        "SSH-013", "SSH-016"):
+            self.assertNotIn(rule_id, ids)
+
+    def test_openssh_default_lists(self):
+        text = _fixture("openssh_default_lists_sshd_config")
+        self.assertEqual(_of("SSH-011", text), [])
+        self.assertEqual(_of("SSH-013", text), [])
+        macs = _of("SSH-012", text)
+        self.assertEqual([severity for severity, _ in macs], [Severity.HIGH])
+        self.assertTrue(macs[0][1].endswith(
+            ": umac-64-etm@openssh.com, hmac-sha1-etm@openssh.com,"
+            " umac-64@openssh.com, hmac-sha1"))
 
 
 class Ssh014Tests(unittest.TestCase):
@@ -308,6 +475,46 @@ class RegistryIntegrityTests(unittest.TestCase):
 
     def test_first_rule_is_ssh_001(self):
         self.assertEqual(REGISTRY[0].id, "SSH-001")
+
+    def test_cis_numbers_are_unique_and_name_their_edition(self):
+        edition = "CIS Ubuntu Linux 24.04 LTS Benchmark v1.0.0, "
+        seen = {}
+        for r in REGISTRY:
+            for part in r.citation.split("; "):
+                if not part.startswith("CIS"):
+                    continue
+                self.assertTrue(part.startswith(edition), r.id)
+                number = re.match(r"5\.1\.\d+ ", part[len(edition):])
+                self.assertIsNotNone(number, r.id)
+                self.assertNotIn(number.group(), seen, r.id)
+                seen[number.group()] = r.id
+        self.assertEqual(len(seen), 13)
+
+    def test_findings_carry_the_citation_of_their_rule(self):
+        cited = {r.id: r.citation for r in REGISTRY}
+        text = (
+            "PermitRootLogin yes\nPasswordAuthentication yes\n"
+            "PermitEmptyPasswords yes\nProtocol 1\nX11Forwarding yes\n"
+            "HostbasedAuthentication yes\nCiphers arcfour\nMACs hmac-md5\n"
+            "KexAlgorithms rsa1024-sha1\nLogLevel QUIET\nUsePAM no\n"
+            "UsePAM yes\n"
+        )
+        findings = scan_string(text, Options(include_info=True))
+        self.assertEqual({f.rule_id for f in findings}, set(cited))
+        for f in findings:
+            self.assertEqual(f.citation, cited[f.rule_id])
+
+    def test_crashing_rule_becomes_a_high_finding(self):
+        def boom(index, path, content, options, context):
+            raise RuntimeError("boom")
+
+        broken = Rule("SSH-901", Severity.INFO, "t", "d", "c", boom)
+        with mock.patch.object(rules, "REGISTRY", [broken] + REGISTRY):
+            f = scan_string("PermitRootLogin yes\n")
+        self.assertIn("SSH-001", rule_ids(f))
+        crashed = [x for x in f if x.rule_id == "SSH-901"]
+        self.assertEqual([x.severity for x in crashed], [Severity.HIGH])
+        self.assertIn("rule crashed", crashed[0].message)
 
     def test_findings_from_run_all_are_sorted(self):
         text = (

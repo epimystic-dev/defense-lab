@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import unittest
@@ -24,6 +26,9 @@ X11Forwarding no
 UsePAM yes
 LogLevel INFO
 """
+
+
+QUIET = HEALTHY.replace("LogLevel INFO", "LogLevel QUIET")
 
 
 WEAK = "PermitRootLogin yes\nPasswordAuthentication yes\n"
@@ -95,9 +100,27 @@ class JsonAndTextTests(unittest.TestCase):
         self.assertNotIn("SSH-001", out)
 
 
+class UnknownRuleIdTests(unittest.TestCase):
+    def _usage_error(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                run_cli(list(argv))
+        self.assertEqual(caught.exception.code, 2)
+        return err.getvalue()
+
+    def test_unknown_rule_id_is_a_usage_error(self):
+        for option in ("--only", "--disable"):
+            for rule_id in ("SSH-999", "ssh-001", "SSH-000"):
+                with self.subTest(option=option, rule_id=rule_id):
+                    self.assertIn(
+                        "unknown rule id: " + rule_id,
+                        self._usage_error(option, rule_id, "unused"))
+
+
 class StrictModeTests(unittest.TestCase):
     def test_strict_promotes_info_rules(self):
-        d, p = write_temp(HEALTHY + "LogLevel QUIET\n")
+        d, p = write_temp(QUIET)
         try:
             rc, out, _ = run_cli(["--strict", p])
             self.assertNotEqual(rc, 0)
@@ -106,13 +129,39 @@ class StrictModeTests(unittest.TestCase):
             os.remove(p)
 
     def test_include_info_shows_but_does_not_promote(self):
-        d, p = write_temp(HEALTHY + "LogLevel QUIET\n")
+        d, p = write_temp(QUIET)
         try:
             rc, out, _ = run_cli(["--include-info", p])
             # LogLevel QUIET is INFO; without strict it does not
             # elevate the verdict.
             self.assertEqual(rc, 0)
             self.assertIn("SSH-014", out)
+        finally:
+            os.remove(p)
+
+    def test_only_ssh_001_strict_enforces_a_ban_on_root_login(self):
+        # The advice in the README.
+        d, p = write_temp(HEALTHY.replace(
+            "PermitRootLogin no", "PermitRootLogin forced-commands-only"))
+        try:
+            rc, out, _ = run_cli(["--only", "SSH-001", "--strict", p])
+            self.assertEqual(rc, 1)
+            self.assertIn("INFO SSH-001", out)
+            rc, out, _ = run_cli([p])
+            self.assertEqual(rc, 0)
+            self.assertNotIn("SSH-001", out)
+        finally:
+            os.remove(p)
+
+    def test_info_finding_of_a_high_rule_is_hidden_by_default(self):
+        d, p = write_temp(HEALTHY + "Ciphers -3des-cbc\n")
+        try:
+            rc, out, _ = run_cli([p])
+            self.assertEqual(rc, 0)
+            self.assertNotIn("SSH-011", out)
+            rc, out, _ = run_cli(["--include-info", p])
+            self.assertEqual(rc, 0)
+            self.assertIn("INFO SSH-011", out)
         finally:
             os.remove(p)
 

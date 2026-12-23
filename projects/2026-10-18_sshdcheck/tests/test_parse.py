@@ -11,6 +11,7 @@ from sshdcheck.parse import (
     index_by_keyword,
     parse_text,
     split_csv_or_space,
+    tokenize_line,
     value_truthy,
 )
 
@@ -68,8 +69,59 @@ class ParseTextTests(unittest.TestCase):
         self.assertEqual(directives[0].value, "no")
 
 
+class TokenizeLineTests(unittest.TestCase):
+    """The expected results were compared with the OpenSSH 10.2 client,
+    which reads its file with the same two functions as sshd.
+    """
+
+    def test_lines_that_sshd_accepts(self):
+        for line, expected in (
+            ("User a", ("User", ["a"])),
+            ("  User\ta  ", ("User", ["a"])),
+            ("User=a", ("User", ["a"])),
+            ("User = a", ("User", ["a"])),
+            ("User a=b", ("User", ["a=b"])),
+            ('"User" a', ("User", ["a"])),
+            ("=User a", ("User", ["a"])),
+            ('User "a b" # c', ("User", ["a b"])),
+            ("User 'a b'", ("User", ["a b"])),
+            ('User "a"b', ("User", ["ab"])),
+            ("User a#b", ("User", ["a#b"])),
+            ('User a #"x', ("User", ["a"])),
+            ("User a\\ b", ("User", ["a b"])),
+            ('User "a\\"b"', ("User", ['a"b'])),
+            ('User "a\\ b"', ("User", ["a\\ b"])),
+            ("User a\\\\b", ("User", ["a\\b"])),
+            ("SetEnv A=b C=d", ("SetEnv", ["A=b", "C=d"])),
+            ('User ""', ("User", [""])),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(tokenize_line(line), expected)
+
+    def test_only_one_equals_sign_is_skipped(self):
+        self.assertEqual(tokenize_line("User == a"), ("User", ["=", "a"]))
+
+    def test_lines_without_a_setting(self):
+        for line in ("", "   ", "# User a", "  #User a", "=", '"User'):
+            with self.subTest(line=line):
+                self.assertIsNone(tokenize_line(line))
+
+    def test_keyword_without_arguments(self):
+        self.assertEqual(tokenize_line("User # a"), ("User", []))
+
+    def test_unclosed_quote_keeps_the_text(self):
+        self.assertEqual(tokenize_line("User 'a b"), ("User", ["'a", "b"]))
+
+    def test_parse_text_stores_arguments_and_joined_value(self):
+        d = parse_text('SetEnv  A=b   "C=d e"  # note\n')[0]
+        self.assertEqual(d.args, ("A=b", "C=d e"))
+        self.assertEqual(d.value, "A=b C=d e")
+        self.assertEqual(parse_text("Banner /etc/a#b\n")[0].value,
+                         "/etc/a#b")
+
+
 class IndexByKeywordTests(unittest.TestCase):
-    def test_first_and_effective_global_differ_when_overridden(self):
+    def test_first_and_effective_global_return_the_first_line(self):
         text = (
             "PermitRootLogin yes\n"
             "PermitRootLogin no\n"
@@ -78,7 +130,7 @@ class IndexByKeywordTests(unittest.TestCase):
         idx = index_by_keyword(directives)
         self.assertEqual(first_global(idx, "PermitRootLogin").value, "yes")
         self.assertEqual(
-            effective_global(idx, "PermitRootLogin").value, "no")
+            effective_global(idx, "PermitRootLogin").value, "yes")
 
     def test_match_scoped_entries_do_not_count_as_global(self):
         text = (

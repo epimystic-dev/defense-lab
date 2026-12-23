@@ -13,6 +13,7 @@ from typing import Optional, Sequence, TextIO
 
 from . import __version__
 from .report import write_json, write_text
+from .rules import REGISTRY
 from .scanner import scan_paths
 from .types import Options
 from .verdict import exit_code
@@ -45,13 +46,13 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument(
         "--strict", action="store_true",
         help=(
-            "surface INFO rules and treat INFO-only outcomes as"
+            "surface INFO findings and treat INFO-only outcomes as"
             " needs-attention"
         ),
     )
     p.add_argument(
         "--include-info", action="store_true",
-        help="surface INFO rules in output (without upgrading verdict)",
+        help="surface INFO findings in output (without upgrading verdict)",
     )
     p.add_argument(
         "--disable", action="append", default=[],
@@ -63,7 +64,12 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         metavar="RULE_ID",
         help="run only the given rule (repeatable)",
     )
-    return p.parse_args(list(argv))
+    args = p.parse_args(list(argv))
+    known = {rule.id for rule in REGISTRY}
+    for rule_id in args.disable + args.only:
+        if rule_id not in known:
+            p.error("unknown rule id: " + rule_id)
+    return args
 
 
 def main(
