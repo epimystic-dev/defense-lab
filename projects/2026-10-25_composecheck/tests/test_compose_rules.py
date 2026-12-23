@@ -1,4 +1,4 @@
-"""Compose rule tests (DC-001..DC-010)."""
+"""Compose rule tests (DC-001..DC-012)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import unittest
 
 from tests import support  # noqa: F401
 from tests.support import rule_ids, scan_compose_string
+
+from composecheck.types import Options
 
 
 def _ids(text, options=None):
@@ -330,6 +332,152 @@ class DC010SecurityOptTests(unittest.TestCase):
             "- apparmor:unconfined",
         )
         self.assertIn("DC-010", _ids(text))
+
+
+def _found(text, options=None):
+    return [(f.rule_id, f.severity.value)
+            for f in scan_compose_string(text, options)]
+
+
+def _with_list(key, *items):
+    return HEALTHY_BASE + "    " + key + ":\n" + "".join(
+        "      - " + item + "\n" for item in items)
+
+
+class VolumeTests(unittest.TestCase):
+    def test_clean_mounts(self):
+        for item in ("./data:/data", "db:/var/lib/x", "/srv/app:/etc",
+                     "/data", "/etcetera:/x", "~/a:/a", "$HOME/a:/a",
+                     "C:\\data:/data:ro", "docker_engine:/data",
+                     "/etc/localtime:/etc/localtime:ro",
+                     "/etc/timezone:/etc/timezone:ro,z",
+                     "{type: volume, source: db, target: /etc}",
+                     "{type: tmpfs, target: /run}"):
+            with self.subTest(item):
+                self.assertEqual(_found(_with_list("volumes", item)), [])
+
+    def test_runtime_sockets(self):
+        for item in (
+            "/var/run/docker.sock:/var/run/docker.sock:ro",
+            "/run/user/1000/podman/podman.sock:/x",
+            "/run/containerd/containerd.sock:/x",
+            "/run/crio/crio.sock:/x",
+            "$XDG_RUNTIME_DIR/docker.sock:/x",
+            "${SOCK:-/var/run/docker.sock}:/x",
+            "${DIR:-/run/user/${UID}}/docker.sock:/x",
+            "./proxy:/var/run/docker.sock",
+            "\\\\.\\pipe\\docker_engine:\\\\.\\pipe\\docker_engine",
+            "{type: bind, src: /run/docker.sock, dst: /x, read_only: true}",
+        ):
+            with self.subTest(item):
+                self.assertEqual(_found(_with_list("volumes", item)),
+                                 [("DC-006", "HIGH")])
+
+    def test_use_api_socket(self):
+        self.assertEqual(_found(HEALTHY_BASE + "    use_api_socket: true\n"),
+                         [("DC-006", "HIGH")])
+        self.assertEqual(_found(HEALTHY_BASE + "    use_api_socket: false\n"),
+                         [])
+
+    def test_sensitive_host_paths(self):
+        cases = {
+            "/:/host": "HIGH",
+            "/:/rootfs:ro": "MEDIUM",
+            "//etc/../:/host": "HIGH",
+            "/etc/localtime:/etc/localtime": "HIGH",
+            "/var/run:/x": "HIGH",
+            "/var/lib/docker/volumes:/x:ro": "MEDIUM",
+            "/root/.ssh:/x": "HIGH",
+            "${ROOT:-/}:/host": "HIGH",
+            "{type: bind, source: /proc, target: /p}": "HIGH",
+            "{type: bind, source: /proc, target: /p, read_only: true}":
+                "MEDIUM",
+        }
+        for item, severity in cases.items():
+            with self.subTest(item):
+                self.assertEqual(_found(_with_list("volumes", item)),
+                                 [("DC-011", severity)])
+
+    def test_devices(self):
+        info = Options(include_info=True)
+        cases = {
+            "/dev/mem:/dev/mem": "HIGH", "/dev/kmem": "HIGH",
+            "/dev/port": "HIGH", "/dev/sda1:/dev/xvda": "HIGH",
+            "/dev/nvme0n1": "HIGH", "/dev/vdb": "HIGH", "/dev/xvda": "HIGH",
+            "/dev/dm-0": "HIGH", "/dev/mapper/root": "HIGH",
+            "{source: /dev/sda, target: /dev/sda}": "HIGH",
+            "/dev/ttyUSB0:/dev/ttyUSB0": "INFO", "/dev/memory_x": "INFO",
+        }
+        for item, severity in cases.items():
+            with self.subTest(item):
+                self.assertEqual(_found(_with_list("devices", item), info),
+                                 [("DC-011", severity)])
+
+
+class SecurityOptTests(unittest.TestCase):
+    def test_both_separators(self):
+        cases = {
+            "seccomp=unconfined": True, "seccomp:unconfined": True,
+            "apparmor = Unconfined": True, "label=disable": True,
+            "label:disable": True, "systempaths=unconfined": True,
+            "no-new-privileges=false": True,
+            "no-new-privileges=true": False, "no-new-privileges": False,
+            "seccomp=./profile.json": False, "label=type:svirt_t": False,
+        }
+        for value, fires in cases.items():
+            with self.subTest(value):
+                self.assertEqual(
+                    _found(_with_list("security_opt", value)),
+                    [("DC-010", "HIGH")] if fires else [])
+
+
+class SecretValueTests(unittest.TestCase):
+    def test_values(self):
+        cases = {
+            "changeme": "HIGH", "$$changeme": "HIGH",
+            "$X": None, "${X}": None, "${X:?set it}": None,
+            "${X:-}": None, "${X-}": None, "${X:-$Y}": None,
+            "${X:-changeme}": "MEDIUM", "${X-changeme}": "MEDIUM",
+        }
+        for value, severity in cases.items():
+            with self.subTest(value):
+                self.assertEqual(
+                    _found(_with_list("environment", "DB_PASSWORD=" + value)),
+                    [("DC-007", severity)] if severity else [])
+
+    def test_names(self):
+        cases = {
+            "DB_PASS": True, "MYSQL_PWD": True, "API_TOKEN": True,
+            "NPM_AUTHTOKEN": True, "MYPASSWORD": True, "KEY_PASSPHRASE": True,
+            "PWD": False, "OLDPWD": False, "MAX_TOKENS": False,
+            "PASSENGER_APP_ENV": False, "COMPASS_URL": False,
+        }
+        for name, secret in cases.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    _found(_with_list("environment", name + "=x")),
+                    [("DC-007", "HIGH")] if secret else [])
+
+    def test_file_convention(self):
+        self.assertEqual(_found(_with_list(
+            "environment", "POSTGRES_PASSWORD_FILE=/run/secrets/db")), [])
+        self.assertEqual(_found(_with_list(
+            "environment", "POSTGRES_PASSWORD_FILE=changeme")),
+            [("DC-007", "HIGH")])
+
+
+class DC012NotEvaluatedTests(unittest.TestCase):
+    def test_not_evaluated_parts_fire(self):
+        for extra in ("    <<: *base\n", "    pid: *mode\n",
+                      "    extends: base\n", "    dns: [a\n",
+                      "include:\n  - other.yml\n"):
+            with self.subTest(extra):
+                self.assertEqual(_found(HEALTHY_BASE + extra),
+                                 [("DC-012", "MEDIUM")])
+
+    def test_can_be_disabled(self):
+        self.assertEqual(_found(HEALTHY_BASE + "    <<: *base\n",
+                                Options(disabled=("DC-012",))), [])
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from typing import Optional, Sequence, TextIO
 
 from . import __version__
 from .report import write_json, write_text
+from .rules import REGISTRY
 from .scanner import scan_paths
 from .types import FileKind, Options
 from .verdict import exit_code
@@ -23,8 +24,8 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
             "Static hardening linter for Dockerfile and docker-compose"
             " files. Reads a saved Dockerfile and / or"
             " docker-compose.yml and reports posture defects against"
-            " the CIS Docker Benchmark, NIST SP 800-190, and OWASP"
-            " Docker Top 10. Does not pull images, build containers,"
+            " the CIS Docker Benchmark, NIST SP 800-190, and the OWASP"
+            " Docker Security Cheat Sheet. Does not pull images, build containers,"
             " or connect to a Docker daemon."
         ),
     )
@@ -70,7 +71,12 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
             " pattern)"
         ),
     )
-    return p.parse_args(list(argv))
+    args = p.parse_args(list(argv))
+    known = {r.id for r in REGISTRY}
+    for rule_id in args.disable + args.only:
+        if rule_id not in known:
+            p.error("unknown rule id: " + rule_id)
+    return args
 
 
 def main(

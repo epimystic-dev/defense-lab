@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
-from typing import Iterable, Optional
+from typing import Iterable, List, Optional
 
 from .parse_compose import ComposeTree, parse_compose
 from .parse_dockerfile import Instruction, parse_dockerfile
 from .rules import run_all
+from .textio import UnreadableText, read_text
 from .types import FileKind, Finding, Options, ScanResult, Severity, Verdict
 from .verdict import compute_verdict
 
@@ -17,18 +18,25 @@ _COMPOSE_NAMES = {
     "docker-compose.yml", "docker-compose.yaml",
     "compose.yml", "compose.yaml",
 }
+# Compose merges these onto the base file next to them.
+_OVERRIDE_NAMES = {
+    "docker-compose.override.yml", "docker-compose.override.yaml",
+    "compose.override.yml", "compose.override.yaml",
+}
 
 
 def classify_filename(path: str) -> FileKind:
     base = os.path.basename(path).lower()
     if base in _DOCKERFILE_NAMES:
         return FileKind.DOCKERFILE
-    if base in _COMPOSE_NAMES:
+    if base in _COMPOSE_NAMES or base in _OVERRIDE_NAMES:
         return FileKind.COMPOSE
     # Common variants
     if base.startswith("dockerfile.") or base.endswith(".dockerfile"):
         return FileKind.DOCKERFILE
-    if base.startswith("docker-compose.") or base.endswith(".compose.yml") \
+    if (base.startswith("docker-compose.")
+            and base.endswith((".yml", ".yaml"))) \
+            or base.endswith(".compose.yml") \
             or base.endswith(".compose.yaml"):
         return FileKind.COMPOSE
     return FileKind.UNKNOWN
@@ -57,6 +65,40 @@ def classify_content(content: str) -> FileKind:
     return FileKind.UNKNOWN
 
 
+def _not_scanned(path: str, message: str, hint: str, error: str) -> ScanResult:
+    """Return the result for an input that no rule could look at."""
+    return ScanResult(
+        findings=[Finding(
+            rule_id="COMPOSE-000",
+            severity=Severity.HIGH,
+            message=message,
+            subject="",
+            line=0,
+            path=path,
+            hint=hint,
+            citation="",
+        )],
+        files_scanned=0,
+        instructions_scanned=0,
+        verdict=Verdict.UNHEALTHY,
+        error=error,
+    )
+
+
+def _nothing_recognised(k: FileKind, instructions: List[Instruction],
+                        compose: Optional[ComposeTree]) -> str:
+    """Say what is missing from a file that gave the rules nothing."""
+    if k is FileKind.DOCKERFILE:
+        return "" if instructions else "no Dockerfile instruction found"
+    if compose is None or compose.services:
+        return ""
+    if "services" in compose.root:
+        return "no service could be read from the services: key"
+    if "include" in compose.root:
+        return ""
+    return "no services: key found at the start of a line"
+
+
 def scan_text(content: str, path: str, options: Options,
               kind: Optional[FileKind] = None) -> ScanResult:
     """Scan one text buffer. ``path`` is the display label."""
@@ -70,26 +112,39 @@ def scan_text(content: str, path: str, options: Options,
     elif k is FileKind.COMPOSE:
         compose = parse_compose(content)
     else:
-        return ScanResult(
-            findings=[Finding(
-                rule_id="COMPOSE-000",
-                severity=Severity.HIGH,
-                message=(
-                    "cannot classify as Dockerfile or docker-compose: "
-                    + path
-                ),
-                subject="",
-                line=0,
-                path=path,
-                hint="Rename the file to Dockerfile / docker-compose.yml or pass --as dockerfile|compose.",
-                citation="",
-            )],
-            files_scanned=0,
-            instructions_scanned=0,
-            verdict=Verdict.UNHEALTHY,
-            error="unknown file kind",
+        return _not_scanned(
+            path,
+            "cannot classify as Dockerfile or docker-compose: " + path,
+            "Rename the file to Dockerfile / docker-compose.yml or pass --as dockerfile|compose.",
+            "unknown file kind",
         )
+    missing = _nothing_recognised(k, instructions, compose)
+    if missing:
+        return _not_scanned(
+            path,
+            "nothing to check: " + missing,
+            "Check that this is the intended file and that it is complete.",
+            missing,
+        )
+    if compose is not None:
+        compose.override = os.path.basename(path).lower() in _OVERRIDE_NAMES
     findings = run_all(instructions, compose, path, options)
+    if (compose is not None and compose.override
+            and (options.include_info or options.strict)
+            and any(options.rule_enabled(r)
+                    for r in ("DC-005", "DC-008", "DC-009"))):
+        findings.append(Finding(
+            rule_id="COMPOSE-000",
+            severity=Severity.INFO,
+            message=(
+                "override file: missing settings (DC-005, DC-008, DC-009)"
+                " are not reported, because the base file normally"
+                " supplies them"
+            ),
+            subject="<file>",
+            line=0,
+            path=path,
+        ))
     n_instr = len(instructions) if instructions else (
         len(compose.services) if compose is not None else 0)
     r = ScanResult(
@@ -103,27 +158,11 @@ def scan_text(content: str, path: str, options: Options,
 
 def scan_file(path: str, options: Options,
               kind: Optional[FileKind] = None) -> ScanResult:
-    """Scan one file. IO errors become a single HIGH finding."""
+    """Scan one file. Input that cannot be read becomes a single HIGH finding."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-    except OSError as e:
-        return ScanResult(
-            findings=[Finding(
-                rule_id="COMPOSE-000",
-                severity=Severity.HIGH,
-                message="cannot read file: " + str(e),
-                subject="",
-                line=0,
-                path=path,
-                hint="",
-                citation="",
-            )],
-            files_scanned=0,
-            instructions_scanned=0,
-            verdict=Verdict.UNHEALTHY,
-            error=str(e),
-        )
+        content, _note = read_text(path)
+    except (OSError, UnreadableText) as e:
+        return _not_scanned(path, "cannot read file: " + str(e), "", str(e))
     return scan_text(content, path, options, kind)
 
 

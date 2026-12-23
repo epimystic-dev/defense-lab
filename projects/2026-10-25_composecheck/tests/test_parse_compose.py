@@ -87,11 +87,177 @@ class CommentHandlingTests(unittest.TestCase):
         # The dequote strips the surrounding quotes but preserves the #.
         self.assertIn("#", img.value)
 
+    def test_hash_that_starts_no_comment(self):
+        svc = _service(
+            "    test: [\"CMD-SHELL\", \"grep -v \\\"^#\\\" /etc/app.conf\"]\n"
+            "    command: [serve, --color, a#b]   # note\n"
+            "    environment:\n"
+            "      - DB_PASSWORD=ab#cd\t# note\n"
+            "      - PATTERN='a # b'\n"
+            "    # note\n"
+            "    label: \"a \\\\\" # note\n")
+        self.assertEqual(_plain(svc.body), {
+            "test": ["CMD-SHELL", "grep -v \"^#\" /etc/app.conf"],
+            "command": ["serve", "--color", "a#b"],
+            "environment": ["DB_PASSWORD=ab#cd", "PATTERN='a # b'"],
+            "label": "a \\\\",
+        })
+
 
 class EmptyFileTests(unittest.TestCase):
     def test_blank(self):
         tree = parse_compose("")
         self.assertEqual(tree.services, [])
+
+
+def _plain(node):
+    """Strip the line numbers from a node."""
+    if isinstance(node, Scalar):
+        return node.value
+    if isinstance(node, dict):
+        return {k: _plain(v) for k, v in node.items()}
+    return [_plain(v) for v in node]
+
+
+def _service(body):
+    return parse_compose("services:\n  web:\n" + body).services[0]
+
+
+class ListIndentationTests(unittest.TestCase):
+    def test_list_at_the_column_of_its_key(self):
+        svc = _service(
+            "    cap_add:\n    - SYS_ADMIN\n    - NET_ADMIN\n"
+            "    image: nginx:1.25\n")
+        self.assertEqual(_plain(svc.body), {
+            "cap_add": ["SYS_ADMIN", "NET_ADMIN"], "image": "nginx:1.25"})
+
+    def test_mapping_item_whose_first_key_holds_a_block(self):
+        svc = _service(
+            "    volumes:\n    - bind:\n        propagation: rprivate\n"
+            "      type: bind\n      source: /srv\n    - ./a:/a\n")
+        self.assertEqual(_plain(svc.body["volumes"]), [
+            {"bind": {"propagation": "rprivate"}, "type": "bind",
+             "source": "/srv"},
+            "./a:/a"])
+
+
+class KeyTests(unittest.TestCase):
+    def test_quoted_keys(self):
+        tree = parse_compose(
+            "\"services\":\n  'web':\n    \"privileged\": true\n")
+        self.assertEqual(tree.services[0].name, "web")
+        self.assertEqual(tree.services[0].scalar("privileged").value, "true")
+
+    def test_colon_needs_white_space(self):
+        svc = _service(
+            "    environment:\n      a:b: c\n"
+            "    ports:\n      - 8080:80\n")
+        self.assertEqual(_plain(svc.body), {
+            "environment": {"a:b": "c"}, "ports": ["8080:80"]})
+
+
+class FlowTests(unittest.TestCase):
+    def _value(self, text):
+        return _service("    x: " + text + "\n    image: nginx\n").body
+
+    def test_values(self):
+        cases = {
+            "[a, b]": ["a", "b"],
+            "[]": [],
+            "{}": {},
+            "[a, b, ]": ["a", "b"],
+            "[\"a, b\", 'it''s', c:d]": ["a, b", "it's", "c:d"],
+            "[\"a \\\" ] b\"]": ["a \" ] b"],
+            "{limits: {cpus: 0.5, memory: 128M}}":
+                {"limits": {"cpus": "0.5", "memory": "128M"}},
+            "{\"a\":[1, {b: c}], d: }": {"a": ["1", {"b": "c"}], "d": {}},
+        }
+        for text, expected in cases.items():
+            with self.subTest(text):
+                body = self._value(text)
+                self.assertEqual(_plain(body["x"]), expected)
+                self.assertEqual(_plain(body["image"]), "nginx")
+
+    def test_list_over_three_lines_keeps_the_opening_line(self):
+        svc = _service(
+            "    cap_add: [\n      SYS_ADMIN,   # comment\n"
+            "      NET_ADMIN ]\n    pid: host\n")
+        self.assertEqual(_plain(svc.body["cap_add"]),
+                         ["SYS_ADMIN", "NET_ADMIN"])
+        self.assertEqual([s.line for s in svc.body["cap_add"]], [3, 3])
+        self.assertEqual(svc.scalar("pid").line, 6)
+
+    def test_flow_list_below_its_key(self):
+        svc = _service("    cap_add:\n      [SYS_ADMIN]\n")
+        self.assertEqual(_plain(svc.body["cap_add"]), ["SYS_ADMIN"])
+
+    def test_flow_map_as_a_list_item(self):
+        svc = _service(
+            "    volumes:\n      - {type: bind, source: /, target: /h}\n"
+            "      - ./a:/a\n")
+        self.assertEqual(_plain(svc.body["volumes"]), [
+            {"type": "bind", "source": "/", "target": "/h"}, "./a:/a"])
+
+    def test_service_body_and_whole_services_value(self):
+        expected = {"image": "nginx", "privileged": "true"}
+        for text in (
+            "services:\n  web: {image: nginx, privileged: true}\n",
+            "services: {web: {image: nginx, privileged: true}}\n",
+        ):
+            with self.subTest(text):
+                tree = parse_compose(text)
+                self.assertEqual([s.name for s in tree.services], ["web"])
+                self.assertEqual(_plain(tree.services[0].body), expected)
+                self.assertEqual(tree.notes, [])
+
+    def test_malformed_text_stays_a_scalar_and_gives_a_note(self):
+        for text in ("[a", "[a] b", "[a,, b]", "{a: [b}", "{{ name }}",
+                     "[\"a]", "[" * 5000, "[" * 200 + "]" * 200):
+            with self.subTest(text[:20]):
+                tree = parse_compose(
+                    "services:\n  web:\n    x: " + text
+                    + "\n    image: nginx\n")
+                body = tree.services[0].body
+                self.assertEqual(body["x"].value, text)
+                self.assertEqual(body["image"].value, "nginx")
+                self.assertEqual(len(tree.notes), 1)
+                self.assertEqual(tree.notes[0][0], 3)
+
+
+class NoteTests(unittest.TestCase):
+    def test_one_note_per_service(self):
+        cases = {
+            "    <<: *base\n    image: nginx\n": "a merge key",
+            "    environment: *env\n": "an alias",
+            "    cap_add: [*caps]\n": "an alias",
+            "    environment: &env\n      A: b\n": "an anchor",
+            "    ports: !reset []\n": "a tag",
+            "    extends:\n      service: base\n": "extends:",
+            "    <<: *base\n    environment: *env\n    pid: *base\n":
+                "a merge key, an alias",
+        }
+        for body, what in cases.items():
+            with self.subTest(body):
+                tree = parse_compose("services:\n  web:\n" + body)
+                self.assertEqual(tree.notes, [(
+                    tree.notes[0][0],
+                    "service web uses " + what + ", which was not evaluated",
+                )])
+
+    def test_top_level_include(self):
+        tree = parse_compose("include:\n- other.yml\n")
+        self.assertEqual([line for line, _ in tree.notes], [2])
+
+    def test_merge_key_among_the_services_is_not_a_service(self):
+        tree = parse_compose(
+            "services:\n  <<: *common\n  web:\n    image: nginx\n")
+        self.assertEqual([s.name for s in tree.services], ["web"])
+        self.assertEqual(len(tree.notes), 1)
+
+    def test_quoted_and_plain_values_give_no_note(self):
+        svc = ("services:\n  web:\n    command: \"*\"\n"
+               "    image: nginx\n    test: [\"CMD\", \"*a\", '&b']\n")
+        self.assertEqual(parse_compose(svc).notes, [])
 
 
 if __name__ == "__main__":

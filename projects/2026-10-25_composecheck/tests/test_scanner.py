@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 
 from tests import support  # noqa: F401
@@ -15,6 +16,7 @@ from composecheck.scanner import (
     scan_paths,
     scan_text,
 )
+from composecheck.textio import UnreadableText, read_text
 from composecheck.types import FileKind, Options, Verdict
 
 
@@ -45,6 +47,16 @@ class ClassifyFilenameTests(unittest.TestCase):
         self.assertIs(
             classify_filename("compose.yml"), FileKind.COMPOSE,
         )
+
+    def test_compose_variant_needs_a_yaml_ending(self):
+        for name, kind in (
+            ("docker-compose.prod.yml", FileKind.COMPOSE),
+            ("docker-compose.prod.YAML", FileKind.COMPOSE),
+            ("docker-compose.env", FileKind.UNKNOWN),
+            ("docker-compose.yml.md", FileKind.UNKNOWN),
+        ):
+            with self.subTest(name):
+                self.assertIs(classify_filename(name), kind)
 
     def test_unknown_name(self):
         self.assertIs(
@@ -111,6 +123,56 @@ class ScanPathsTests(unittest.TestCase):
                 os.remove(p)
             except OSError:
                 pass
+
+
+class ReadTextTests(unittest.TestCase):
+    def _read(self, data):
+        with tempfile.TemporaryDirectory(prefix="composecheck_") as d:
+            path = os.path.join(d, "input")
+            with open(path, "wb") as f:
+                f.write(data)
+            return read_text(path)
+
+    def test_marks(self):
+        mark8 = "UTF-8 byte-order mark removed"
+        mark16 = "decoded as UTF-16"
+        cases = [
+            (b"a\r\nb\rc\n", ("a\nb\nc\n", "")),
+            (b"\xef\xbb\xbfa\n", ("a\n", mark8)),
+            (b"\xff\xfea\x00\n\x00", ("a\n", mark16)),
+            (b"\xfe\xff\x00a\x00\n", ("a\n", mark16)),
+            (b"a\xff", ("a" + chr(0xFFFD), "")),
+            (b"x" * 4096 + b"\0", ("x" * 4096 + "\0", "")),
+            (b"", ("", "")),
+        ]
+        for data, expected in cases:
+            with self.subTest(data[:8]):
+                self.assertEqual(self._read(data), expected)
+
+    def test_nul_without_a_mark(self):
+        with self.assertRaises(UnreadableText):
+            self._read(b"a\x00\n\x00")
+
+
+class OverrideNameTests(unittest.TestCase):
+    def test_override_names_are_compose_files(self):
+        for name in ("compose.override.yml", "compose.override.yaml",
+                     "docker-compose.override.yml",
+                     "docker-compose.override.yaml"):
+            self.assertIs(classify_filename(name), FileKind.COMPOSE, name)
+
+    def test_info_line_only_while_a_skipped_rule_is_enabled(self):
+        text = "services:\n  web:\n    image: nginx:1.25\n"
+        r = scan_text(text, "compose.override.yml",
+                      Options(include_info=True, only=("DC-001",)))
+        self.assertEqual(r.findings, [])
+
+
+class IncludeOnlyFileTests(unittest.TestCase):
+    def test_include_only_file_is_reported_as_not_evaluated(self):
+        r = scan_text("include: [a.yml]\n", "compose.yml", Options())
+        self.assertEqual([f.rule_id for f in r.findings], ["DC-012"])
+        self.assertEqual(r.verdict, Verdict.NEEDS_ATTENTION)
 
 
 if __name__ == "__main__":
