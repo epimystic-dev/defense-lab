@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
-from headerscheck.rules import REGISTRY
-from headerscheck.types import Options, Severity
+from headerscheck.rules import REGISTRY, Rule
+from headerscheck.types import Finding, Options, Severity
 
 from tests.support import rule_ids, scan_string
 
@@ -404,12 +405,12 @@ class Hdr016Tests(unittest.TestCase):
 
 
 class Hdr017Tests(unittest.TestCase):
-    """RFC 6265bis section 4.1.3 cookie-name prefix constraints.
+    """rfc6265bis draft, section 4.1.3: cookie-name prefix constraints.
 
     A cookie whose name begins with '__Secure-' or '__Host-' is
     silently rejected by the browser unless the attached constraints
     are met. The fire-condition is independent of response scheme
-    because the browser's storage model (section 5.5) enforces the
+    because the browser's storage model (section 5.7) enforces the
     prefix regardless of how the response was captured.
     """
 
@@ -432,7 +433,7 @@ class Hdr017Tests(unittest.TestCase):
         self.assertNotIn("HDR-017", rule_ids(scan_string(text, HTTPS)))
 
     def test_secure_prefix_fires_even_on_http(self):
-        # Storage-time check in RFC 6265bis section 5.5 applies
+        # Storage-time check in rfc6265bis section 5.7 applies
         # regardless of the response scheme; HDR-013 (missing Secure on
         # HTTPS) correctly stays silent here, but HDR-017 still fires
         # on the prefix-specific rejection.
@@ -539,6 +540,67 @@ class Hdr017Tests(unittest.TestCase):
         ids = rule_ids(scan_string(text, HTTPS))
         self.assertIn("HDR-013", ids)
         self.assertIn("HDR-017", ids)
+
+    def test_path_without_a_value_is_an_empty_path(self):
+        text = http_response(
+            "Content-Type: application/json\n"
+            "Set-Cookie: __Host-s=1; Secure; Path\n"
+        )
+        findings = [f for f in scan_string(text, HTTPS)
+                    if f.rule_id == "HDR-017"]
+        self.assertEqual(len(findings), 1)
+        self.assertIn("Path is ''", findings[0].message)
+
+
+class CitationTests(unittest.TestCase):
+    """The rule table and the findings cite the same sections."""
+
+    EXPECTED = {
+        "HDR-012": ("OWASP ASVS v4.0.3 V14.3.3",),
+        "HDR-013": ("rfc6265bis-22", "sections 4.1.2.5 and 5.6.5"),
+        "HDR-014": ("rfc6265bis-22", "sections 4.1.2.6 and 5.6.6"),
+        "HDR-015": ("rfc6265bis-22", "sections 4.1.2.7 and 5.6.7"),
+        "HDR-017": ("rfc6265bis-22", "sections 4.1.3", "5.7"),
+    }
+
+    def test_sections(self):
+        text = http_response(
+            "Content-Type: application/json\n"
+            "X-Powered-By: x\n"
+            "Set-Cookie: __Host-s=1\n"
+        )
+        findings = {f.rule_id: f for f in scan_string(
+            text, Options(assume_https=True, include_info=True))}
+        rules = {r.id: r for r in REGISTRY}
+        for rule_id, parts in self.EXPECTED.items():
+            for part in parts:
+                self.assertIn(part, rules[rule_id].citation)
+                self.assertIn(part, findings[rule_id].citation)
+
+
+class RunAllTests(unittest.TestCase):
+    def _with_rule(self, check, options):
+        rule = Rule(id="HDR-003", severity=Severity.HIGH, title="t",
+                    description="d", citation="c", check=check)
+        with mock.patch("headerscheck.rules.REGISTRY", [rule]):
+            return scan_string("HTTP/1.1 200 OK\n\n", options)
+
+    def test_crash_becomes_a_high_finding(self):
+        def boom(response, path, options, context):
+            raise RuntimeError("boom")
+        f = self._with_rule(boom, HTTPS)
+        self.assertEqual(rule_ids(f), ("HDR-003",))
+        self.assertIs(f[0].severity, Severity.HIGH)
+        self.assertIn("rule crashed", f[0].message)
+
+    def test_info_is_filtered_by_the_finding(self):
+        def info(response, path, options, context):
+            return [Finding("HDR-003", Severity.INFO, "m", "h")]
+        self.assertEqual(self._with_rule(info, HTTPS), [])
+        self.assertEqual(
+            len(self._with_rule(info, Options(include_info=True))), 1)
+        self.assertEqual(
+            len(self._with_rule(info, Options(strict=True))), 1)
 
 
 class RegistryIntegrityTests(unittest.TestCase):

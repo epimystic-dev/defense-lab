@@ -8,6 +8,7 @@ from typing import Optional, Sequence, TextIO
 
 from . import __version__
 from .report import write_json, write_text
+from .rules import REGISTRY
 from .scanner import scan_paths
 from .types import Options
 from .verdict import exit_code
@@ -21,7 +22,7 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
             " responses. Reads a raw HTTP response, a headers-only"
             " file, or a HAR entry the operator has captured and"
             " reports posture defects against OWASP Secure Headers,"
-            " OWASP ASVS v4, IETF RFC 6265bis, and RFC 6797."
+            " OWASP ASVS v4, the IETF rfc6265bis draft, and RFC 6797."
             " Does not touch any live service."
         ),
     )
@@ -68,7 +69,12 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         "--assume-http", dest="assume_http", action="store_true",
         help="treat captures as plain HTTP",
     )
-    return p.parse_args(list(argv))
+    args = p.parse_args(list(argv))
+    known = {rule.id for rule in REGISTRY}
+    for rule_id in args.disable + args.only:
+        if rule_id not in known:
+            p.error("unknown rule id: " + repr(rule_id))
+    return args
 
 
 def main(

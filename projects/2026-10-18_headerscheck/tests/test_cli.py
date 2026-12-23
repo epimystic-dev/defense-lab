@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import unittest
@@ -53,6 +55,18 @@ class JsonAndTextTests(unittest.TestCase):
         rc, out, _ = run_cli(["--assume-http", self._weak])
         # HDR-001 should NOT appear on HTTP captures.
         self.assertNotIn("HDR-001", out)
+
+
+class UnknownRuleIdTests(unittest.TestCase):
+    def test_unknown_id_is_a_usage_error(self):
+        for argv in (["--only", "NOPE"], ["--disable", "hdr-001"],
+                     ["--only", "HDR-001", "--disable", "HDR-000"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as caught:
+                    run_cli(argv + ["any.http"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn(argv[-1], err.getvalue())
 
 
 class StrictModeTests(unittest.TestCase):

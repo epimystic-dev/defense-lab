@@ -5,14 +5,16 @@ from __future__ import annotations
 import os
 from typing import Iterable
 
-from .parse import load
+from .parse import read_capture
 from .rules import run_all
+from .textio import UnreadableText, read_text
 from .types import Finding, Options, ScanResult, Severity, Verdict
 from .verdict import compute_verdict
 
 
 def scan_text(content: str, path: str, options: Options) -> ScanResult:
-    responses, err = load(content)
+    capture = read_capture(content)
+    responses, err = capture.responses, capture.error
     if err is not None:
         return ScanResult(
             findings=[Finding(
@@ -28,6 +30,8 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
             responses_scanned=0,
             verdict=Verdict.UNHEALTHY,
             error=err,
+            interim_skipped=capture.interim_skipped,
+            no_response=capture.no_response,
         )
     findings: list[Finding] = []
     for response in responses:
@@ -36,16 +40,37 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
         findings=findings,
         files_scanned=1,
         responses_scanned=len(responses),
+        interim_skipped=capture.interim_skipped,
     )
+    if len(responses) > 1:
+        r.multi_response_paths.add(path)
     r.verdict = compute_verdict(findings, r.files_scanned, options)
     return r
 
 
+def _read_file(path: str) -> str:
+    """Return the text of a capture. The body is ignored, so a binary
+    body (an image, a compressed page) does not make the file unreadable.
+    """
+    try:
+        return read_text(path)[0]
+    except UnreadableText:
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", errors="replace")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        # The headers must end before the first NUL. In UTF-16 text the
+        # NUL bytes start inside the status line.
+        head = "\n" + text.partition("\0")[0]
+        start = head.find("\nHTTP/")
+        if start < 0 or "\n\n" not in head[start:]:
+            raise
+        return text
+
+
 def scan_file(path: str, options: Options) -> ScanResult:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-    except OSError as e:
+        content = _read_file(path)
+    except (OSError, UnreadableText) as e:
         return ScanResult(
             findings=[Finding(
                 rule_id="HDR-000",
@@ -68,24 +93,50 @@ def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
     merged = ScanResult()
     for p in paths:
         if os.path.isdir(p):
-            for root, _dirs, files in os.walk(p):
-                for name in files:
-                    if _plausible_filename(name):
-                        full = os.path.join(root, name)
-                        r = scan_file(full, options)
-                        merged.findings.extend(r.findings)
-                        merged.files_scanned += r.files_scanned
-                        merged.responses_scanned += r.responses_scanned
+            _merge(merged, _scan_directory(p, options))
         else:
-            r = scan_file(p, options)
-            merged.findings.extend(r.findings)
-            merged.files_scanned += r.files_scanned
-            merged.responses_scanned += r.responses_scanned
+            _merge(merged, scan_file(p, options))
     merged.verdict = compute_verdict(
         merged.findings, merged.files_scanned, options
     )
-    merged.findings.sort(key=lambda f: (f.path, f.rule_id))
+    merged.findings.sort(key=lambda f: (
+        f.path, -1 if f.entry is None else f.entry, f.rule_id,
+    ))
     return merged
+
+
+def _scan_directory(top: str, options: Options) -> ScanResult:
+    merged = ScanResult()
+    for root, _dirs, files in os.walk(top):
+        for name in files:
+            if not _plausible_filename(name):
+                continue
+            r = scan_file(os.path.join(root, name), options)
+            if r.no_response and name.lower().endswith((".json", ".txt")):
+                # Common file types that are often something else.
+                merged.files_skipped += 1
+                continue
+            _merge(merged, r)
+    if not merged.responses_scanned and not merged.findings:
+        merged.findings.append(Finding(
+            rule_id="HDR-000",
+            severity=Severity.HIGH,
+            message="no HTTP response found in this directory",
+            header="",
+            path=top,
+            hint="point the tool at the folder that holds the captures",
+            citation="",
+        ))
+    return merged
+
+
+def _merge(into: ScanResult, r: ScanResult) -> None:
+    into.findings.extend(r.findings)
+    into.files_scanned += r.files_scanned
+    into.responses_scanned += r.responses_scanned
+    into.interim_skipped += r.interim_skipped
+    into.files_skipped += r.files_skipped
+    into.multi_response_paths |= r.multi_response_paths
 
 
 def _plausible_filename(name: str) -> bool:

@@ -9,6 +9,8 @@ from headerscheck.parse import (
     load,
     parse_cookie_attributes,
     parse_hsts_directives,
+    printable_url,
+    read_capture,
 )
 
 
@@ -85,6 +87,75 @@ class HttpTextTests(unittest.TestCase):
         self.assertEqual(responses[0].status, 200)
 
 
+ANSWER = (
+    "HTTP/1.1 200 OK\n"
+    "Content-Type: application/json\n"
+    "\n"
+    "{}\n"
+)
+
+
+class InterimBlockTests(unittest.TestCase):
+    def answer_only(self, text, skipped):
+        c = read_capture(text)
+        self.assertIsNone(c.error)
+        self.assertEqual(len(c.responses), 1, text)
+        self.assertEqual(
+            c.responses[0].get("content-type"), "application/json")
+        self.assertEqual(c.interim_skipped, skipped)
+        self.assertEqual(c.responses[0].entry, skipped)
+
+    def test_1xx_blocks_are_dropped(self):
+        self.answer_only("HTTP/1.1 100 Continue\n\n" + ANSWER, 1)
+        self.answer_only(
+            "HTTP/2 103\nlink: </a.css>; rel=preload\n\n" + ANSWER, 1)
+
+    def test_proxy_tunnel_is_dropped(self):
+        for block in (
+            "HTTP/1.1 200 Connection established\n\n",
+            "HTTP/1.0 200 CONNECTION ESTABLISHED\nProxy-Agent: p\n\n",
+            "HTTP/1.1 200 OK\n\n",
+        ):
+            self.answer_only(block + ANSWER, 1)
+            self.answer_only(
+                block + "HTTP/1.1 100 Continue\n\n" + ANSWER, 2)
+
+    def test_missing_blank_line_does_not_swallow_the_answer(self):
+        self.answer_only("HTTP/1.1 100 Continue\n" + ANSWER, 1)
+
+    def test_last_block_is_always_the_answer(self):
+        c = read_capture("HTTP/1.1 200 OK\n\n")
+        self.assertEqual((len(c.responses), c.interim_skipped), (1, 0))
+
+    def test_ordinary_redirect_chain_is_kept(self):
+        c = read_capture(
+            "HTTP/1.1 301 Moved\nLocation: /a\n\n" + ANSWER)
+        self.assertEqual([r.entry for r in c.responses], [0, 1])
+        self.assertEqual(c.interim_skipped, 0)
+
+    def test_only_interim_blocks_is_an_error(self):
+        c = read_capture("HTTP/1.1 100 Continue\n\n")
+        self.assertEqual(c.responses, [])
+        self.assertIn("interim", c.error)
+        self.assertFalse(c.no_response)
+
+
+class PrintableUrlTests(unittest.TestCase):
+    def test_secrets_are_removed(self):
+        for url, shown in (
+            ("https://b.example.test/login?token=s3cret#frag",
+             "https://b.example.test/login"),
+            ("https://user:pw@b.example.test:8443/a",
+             "https://b.example.test:8443/a"),
+            ("https://user:p@w@b.example.test", "https://b.example.test"),
+            ("https://b.example.test/@me", "https://b.example.test/@me"),
+            ("/a#t=1", "/a"),
+            ("", ""),
+            (None, ""),
+        ):
+            self.assertEqual(printable_url(url), shown)
+
+
 class JsonTests(unittest.TestCase):
     def test_har_entries_parse(self):
         doc = {
@@ -127,6 +198,31 @@ class JsonTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(responses[0].scheme, "https")
         self.assertEqual(responses[0].get("Content-Type"), "text/html")
+
+    def test_json_without_a_response_errors(self):
+        for text in (
+            '{"foo": 1}',
+            '{"log": {}}',
+            '{"log": {"entries": []}}',
+            '{"log": {"entries": null}}',
+            '{"log": {"entries": [null, {"request": {}}]}}',
+            "[]",
+        ):
+            c = read_capture(text)
+            self.assertEqual(c.responses, [], text)
+            self.assertIsNotNone(c.error, text)
+            self.assertTrue(c.no_response, text)
+
+    def test_entry_is_the_position_in_the_file(self):
+        def entry(status):
+            return {"response": {"status": status, "headers": []}}
+        doc = {"log": {"entries": [entry(101), None, entry(200)]}}
+        c = read_capture(json.dumps(doc))
+        self.assertEqual([r.entry for r in c.responses], [2])
+        self.assertEqual(c.interim_skipped, 1)
+        blobs = [{"foo": 1}, {"headers": {}}, {"headers": {}}]
+        c = read_capture(json.dumps(blobs))
+        self.assertEqual([r.entry for r in c.responses], [1, 2])
 
     def test_bad_json_errors(self):
         responses, err = load("{not-json")

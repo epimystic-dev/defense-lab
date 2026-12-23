@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 
 class Severity(str, Enum):
@@ -31,6 +31,11 @@ class Finding:
     path: str = ""
     hint: str = ""
     citation: str = ""
+    # Which response of the file: its position, from 0, and its address
+    # without user name, query string and fragment. None and "" when the
+    # finding is about the file as a whole or the address is unknown.
+    entry: Optional[int] = None
+    url: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -41,6 +46,8 @@ class Finding:
             "path": self.path,
             "hint": self.hint,
             "citation": self.citation,
+            "entry": self.entry,
+            "url": self.url,
         }
 
 
@@ -51,12 +58,21 @@ class ScanResult:
     responses_scanned: int = 0
     verdict: Verdict = Verdict.UNKNOWN
     error: Optional[str] = None
+    # Blocks that are not the site's answer (1xx, proxy tunnel).
+    interim_skipped: int = 0
+    # Files of a directory scan that hold no response.
+    files_skipped: int = 0
+    # For the scanner and the text report only, not part of the JSON.
+    no_response: bool = False
+    multi_response_paths: Set[str] = field(default_factory=set)
 
     def to_dict(self) -> dict:
         return {
             "verdict": self.verdict.value,
             "files_scanned": self.files_scanned,
             "responses_scanned": self.responses_scanned,
+            "files_skipped": self.files_skipped,
+            "interim_skipped": self.interim_skipped,
             "findings": [f.to_dict() for f in self.findings],
             "error": self.error,
         }

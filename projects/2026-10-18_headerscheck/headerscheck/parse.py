@@ -13,7 +13,9 @@ an HTTP response:
 
       The body is ignored. A leading request block is tolerated and
       skipped (the parser locks onto the FIRST non-request status line
-      it finds).
+      it finds). Blocks that are not the site's answer are dropped and
+      counted: interim 1xx responses, and the 200 block a proxy sends
+      when it opens a tunnel.
 
   (b) Headers-only text (what `curl -D headers.txt` writes):
 
@@ -21,21 +23,23 @@ an HTTP response:
         content-type: text/html
         strict-transport-security: max-age=31536000
 
-  (c) HAR (RFC 8392-ish) JSON. Either a HAR document (``{"log":
-      {"entries": [...]}}``) or a single entry (``{"request": ...,
-      "response": {...}}``), or a simple JSON object with a
-      ``headers`` field that is either a dict or a list of
-      ``{"name": ..., "value": ...}`` records.
+  (c) HAR (HTTP Archive, a W3C draft format) JSON. Either a HAR
+      document (``{"log": {"entries": [...]}}``) or a single entry
+      (``{"request": ..., "response": {...}}``), or a simple JSON
+      object with a ``headers`` field that is either a dict or a list
+      of ``{"name": ..., "value": ...}`` records.
 
-Returns a list of ``Response`` objects. One file can carry many
-responses (a HAR with many entries).
+``read_capture`` returns a ``Capture`` with a list of ``Response``
+objects; ``load`` returns only the list and the error. One file can
+carry many responses (a HAR with many entries).
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+import re
+from dataclasses import dataclass, field, replace
+from typing import Any, List, Optional, Set, Tuple
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,9 @@ class Response:
     # a Request-Line, or an explicit --assume-https option. None when
     # unknown.
     scheme: Optional[str] = None
+    # Position in the file, from 0. Dropped blocks count, so for a HAR
+    # document this is the index in ``log.entries``.
+    entry: int = 0
 
     def get(self, name: str, default: str = "") -> str:
         """Return the FIRST header value for ``name`` (case-insensitive)."""
@@ -73,6 +80,19 @@ class Response:
         return any(k.lower() == lname for k, v in self.headers)
 
 
+@dataclass
+class Capture:
+    """What one file holds."""
+
+    responses: List[Response] = field(default_factory=list)
+    # Blocks that were dropped because they are not the site's answer.
+    interim_skipped: int = 0
+    error: Optional[str] = None
+    # True when the file was read without trouble but holds no response
+    # block at all. A directory scan passes over such a file.
+    no_response: bool = False
+
+
 def _detect_shape(content: str) -> str:
     stripped = content.lstrip()
     if not stripped:
@@ -84,19 +104,71 @@ def _detect_shape(content: str) -> str:
 
 def load(content: str) -> Tuple[List[Response], Optional[str]]:
     """Parse the full file text. Return (responses, error-message)."""
+    capture = read_capture(content)
+    return capture.responses, capture.error
+
+
+def read_capture(content: str) -> Capture:
+    """Parse the full file text and drop the blocks that are not the
+    site's answer.
+    """
     shape = _detect_shape(content)
     if shape == "empty":
-        return [], "file is empty"
+        return Capture(error="file is empty", no_response=True)
     if shape == "json":
         try:
             doc = json.loads(content)
         except json.JSONDecodeError as e:
-            return [], (
+            return Capture(error=(
                 "invalid JSON at line " + str(e.lineno) + " column "
                 + str(e.colno) + ": " + e.msg
-            )
-        return _responses_from_json(doc), None
-    return _responses_from_http(content)
+            ))
+        blocks = _responses_from_json(doc)
+        tunnels: Set[int] = set()
+        missing = "the JSON holds no HTTP response"
+    else:
+        blocks, tunnels = _responses_from_http(content)
+        missing = (
+            "no HTTP response status line or header found; is the file"
+            " an HTTP response capture?"
+        )
+    found = 0
+    responses: List[Response] = []
+    for i, block in enumerate(blocks):
+        if block is None:
+            continue
+        found += 1
+        if i in tunnels or _is_interim(block):
+            continue
+        responses.append(replace(block, entry=i))
+    if not found:
+        return Capture(error=missing, no_response=True)
+    error = None
+    if not responses:
+        error = (
+            "the file holds only interim (1xx) or proxy tunnel blocks,"
+            " not the site's answer"
+        )
+    return Capture(
+        responses=responses,
+        interim_skipped=found - len(responses),
+        error=error,
+    )
+
+
+def _is_interim(response: Response) -> bool:
+    """RFC 9110 section 15.2: a 1xx response comes before the answer."""
+    return response.status is not None and 100 <= response.status < 200
+
+
+def _is_tunnel_reply(status_line: str, response: Response) -> bool:
+    """Return True for the 200 block of a proxy that opened a tunnel.
+    The caller checks that another status line follows.
+    """
+    if response.status != 200:
+        return False
+    reason = " ".join(status_line.split()[2:]).lower()
+    return reason == "connection established" or not response.headers
 
 
 _HTTP_METHODS = (
@@ -117,11 +189,15 @@ def _is_request_line(line: str) -> bool:
 
 def _responses_from_http(
     content: str,
-) -> Tuple[List[Response], Optional[str]]:
-    """Parse one or more HTTP responses from a text blob."""
+) -> Tuple[List[Response], Set[int]]:
+    """Parse one or more HTTP responses from a text blob.
+
+    Returns (responses, positions of proxy tunnel blocks).
+    """
     # Normalise line endings.
     lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     responses: List[Response] = []
+    tunnels: Set[int] = set()
     i = 0
     saw_any_status_line = any(line.startswith("HTTP/") for line in lines)
     while i < len(lines):
@@ -146,7 +222,7 @@ def _responses_from_http(
                     headers=tuple(headers),
                     scheme=scheme,
                 ))
-                return responses, None
+                return responses, tunnels
             # Otherwise this is body / malformed-section noise; skip.
             i += 1
             continue
@@ -160,18 +236,18 @@ def _responses_from_http(
             headers=tuple(headers),
             scheme=scheme,
         ))
+        if _is_tunnel_reply(status_line, responses[-1]):
+            tunnels.add(len(responses) - 1)
         # Skip over any body up to the next status / request line or EOF.
         while i < len(lines) and not (
             lines[i].startswith("HTTP/")
             or _is_request_line(lines[i])
         ):
             i += 1
-    if not responses:
-        return [], (
-            "no HTTP response status line or header found; is the file"
-            " an HTTP response capture?"
-        )
-    return responses, None
+    # A tunnel reply is followed by the site's answer. The last block of
+    # the file is the answer, whatever it looks like.
+    tunnels.discard(len(responses) - 1)
+    return responses, tunnels
 
 
 def _parse_status(line: str) -> Optional[int]:
@@ -190,7 +266,8 @@ def _parse_status(line: str) -> Optional[int]:
 def _read_headers(
     lines: List[str], start: int
 ) -> Tuple[List[Tuple[str, str]], Optional[str], int]:
-    """Read headers starting at ``start`` until a blank line or EOF.
+    """Read headers starting at ``start`` until a blank line, the next
+    status line or EOF.
 
     Returns (header pairs, scheme-if-known, next-index).
     """
@@ -202,6 +279,10 @@ def _read_headers(
         line = lines[i]
         if not line.strip():
             i += 1
+            break
+        if line.startswith("HTTP/"):
+            # The blank line is missing. Without this stop the answer
+            # would be dropped together with an interim block.
             break
         # Folded continuation (deprecated but still seen).
         if line[:1] in (" ", "\t"):
@@ -227,12 +308,16 @@ def _read_headers(
     return out, scheme, i
 
 
-def _responses_from_json(doc: Any) -> List[Response]:
-    """Extract responses from a HAR document or a header-blob JSON."""
+def _responses_from_json(doc: Any) -> List[Optional[Response]]:
+    """Extract responses from a HAR document or a header-blob JSON.
+    An item without a response is None, so that positions stay true.
+    """
     # HAR document.
     if isinstance(doc, dict) and isinstance(doc.get("log"), dict):
-        entries = doc["log"].get("entries", [])
-        return [_response_from_har_entry(e) for e in entries if isinstance(e, dict)]
+        entries = doc["log"].get("entries")
+        if not isinstance(entries, list):
+            return []
+        return [_response_from_har_entry(e) for e in entries]
     # Single HAR-style entry.
     if isinstance(doc, dict) and isinstance(doc.get("response"), dict):
         return [_response_from_har_entry(doc)]
@@ -248,13 +333,22 @@ def _responses_from_json(doc: Any) -> List[Response]:
         )]
     # Array of header-blobs.
     if isinstance(doc, list):
-        return [r for e in doc for r in _responses_from_json(e) if r]
+        out: List[Optional[Response]] = []
+        for e in doc:
+            out.extend(_responses_from_json(e) or [None])
+        return out
     return []
 
 
-def _response_from_har_entry(entry: dict) -> Response:
-    resp = entry.get("response") or {}
-    req = entry.get("request") or {}
+def _response_from_har_entry(entry: Any) -> Optional[Response]:
+    if not isinstance(entry, dict):
+        return None
+    resp = entry.get("response")
+    if not isinstance(resp, dict):
+        return None
+    req = entry.get("request")
+    if not isinstance(req, dict):
+        req = {}
     url = req.get("url") if isinstance(req.get("url"), str) else None
     status = resp.get("status") if isinstance(resp.get("status"), int) else None
     headers = _normalise_headers_field(resp.get("headers") or [])
@@ -298,6 +392,23 @@ def _scheme_from_url(url: str) -> Optional[str]:
     if low.startswith("http://"):
         return "http"
     return None
+
+
+_AUTHORITY = re.compile(r"((?:[a-z][a-z0-9+.-]*:)?//)([^/]*)", re.IGNORECASE)
+
+
+def printable_url(url: Optional[str]) -> str:
+    """Return ``url`` without user name, query string and fragment.
+    Captured URLs often carry session tokens in these parts.
+    """
+    if not url:
+        return ""
+    out = re.split(r"[?#]", url.strip(), maxsplit=1)[0]
+    m = _AUTHORITY.match(out)
+    if m:
+        host = m.group(2).rsplit("@", 1)[-1]
+        out = m.group(1) + host + out[m.end():]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +475,10 @@ def parse_cookie_attributes(value: str) -> dict:
 
 __all__ = [
     "Response",
+    "Capture",
     "load",
+    "read_capture",
+    "printable_url",
     "is_html_like",
     "parse_hsts_directives",
     "parse_cookie_attributes",

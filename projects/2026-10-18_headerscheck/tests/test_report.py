@@ -7,7 +7,10 @@ import json
 import unittest
 
 from headerscheck.report import write_json, write_text
-from headerscheck.types import Finding, ScanResult, Severity, Verdict
+from headerscheck.scanner import scan_text
+from headerscheck.types import (
+    Finding, Options, ScanResult, Severity, Verdict,
+)
 
 
 def _result(*findings: Finding) -> ScanResult:
@@ -65,6 +68,60 @@ class WriteTextTests(unittest.TestCase):
         buf = io.StringIO()
         write_text(_result(f), buf)
         buf.getvalue().encode("cp1252")
+
+
+class EntryTests(unittest.TestCase):
+    """A finding for a session export names the request."""
+
+    OK = [
+        {"name": "Content-Type", "value": "application/json"},
+        {"name": "X-Content-Type-Options", "value": "nosniff"},
+        {"name": "Strict-Transport-Security", "value": "max-age=31536000"},
+    ]
+
+    def _export(self, first_headers):
+        return json.dumps({"log": {"entries": [
+            {"request": {"url": "https://a.example.test/"},
+             "response": {"status": 200, "headers": first_headers}},
+            {"request": {
+                "url": "https://u:pw@b.example.test/login?token=s3cret#x"},
+             "response": {"status": 200, "headers": self.OK[:2]}},
+        ]}})
+
+    def test_text_and_json_name_the_entry(self):
+        r = scan_text(self._export(self.OK), "file.har", Options())
+        buf = io.StringIO()
+        write_text(r, buf)
+        self.assertIn(
+            "HIGH HDR-001 file.har#entry=1 https://b.example.test/login [",
+            buf.getvalue())
+        out = io.StringIO()
+        write_json(r, out)
+        for text in (buf.getvalue(), out.getvalue()):
+            self.assertNotIn("s3cret", text)
+            self.assertNotIn("pw@", text)
+        (f,) = json.loads(out.getvalue())["findings"]
+        self.assertEqual(f["path"], "file.har")
+        self.assertEqual(f["entry"], 1)
+        self.assertEqual(f["url"], "https://b.example.test/login")
+
+    def test_single_response_keeps_the_plain_path(self):
+        r = scan_text("HTTP/1.1 200 OK\n\n", "one.http", Options())
+        buf = io.StringIO()
+        write_text(r, buf)
+        self.assertIn(" one.http [", buf.getvalue())
+        self.assertNotIn("#entry", buf.getvalue())
+
+    def test_summary_counts_what_was_skipped(self):
+        r = _result()
+        buf = io.StringIO()
+        write_text(r, buf)
+        self.assertTrue(buf.getvalue().endswith(" findings=0\n"))
+        r.files_skipped, r.interim_skipped = 2, 1
+        buf = io.StringIO()
+        write_text(r, buf)
+        self.assertTrue(buf.getvalue().endswith(
+            " findings=0 files-skipped=2 interim-skipped=1\n"))
 
 
 class WriteJsonTests(unittest.TestCase):

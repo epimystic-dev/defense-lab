@@ -12,7 +12,8 @@ Rules are grounded in three public sources:
     recommended to carry, with per-header guidance.
   * OWASP ASVS v4, section V14.4 (HTTP Security Headers), and V3.4
     (Session Management - Cookies).
-  * IETF RFC 6797 (HSTS), RFC 6265bis (cookies - including section
+  * IETF RFC 6797 (HSTS), the Internet-Draft
+    draft-ietf-httpbis-rfc6265bis-22 (cookies - including section
     4.1.3 cookie-name prefix constraints), and the CSP Level 3
     specification published by the W3C.
 
@@ -23,14 +24,16 @@ not verified-safe.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, List, Optional
+from dataclasses import dataclass, replace
+from typing import Callable, List, Optional, Tuple
 
+from . import csp
 from .parse import (
     Response,
     is_html_like,
     parse_cookie_attributes,
     parse_hsts_directives,
+    printable_url,
 )
 from .types import Finding, Options, Severity
 
@@ -224,8 +227,19 @@ def _check_csp_missing(response, path, options, context):
     citation = "OWASP Secure Headers Project; OWASP ASVS v4 V14.4.3"
     if not is_html_like(response):
         return []
-    if response.has("Content-Security-Policy"):
+    found = csp.policies(response)
+    if csp.limiting_scripts(found, *csp.SCRIPT_ELEMENTS):
         return []
+    if response.has("Content-Security-Policy"):
+        return [_mk(
+            "HDR-005", Severity.MEDIUM,
+            "Content-Security-Policy does not limit scripts: it has no"
+            " script-src, script-src-elem or default-src",
+            "Content-Security-Policy", path,
+            "add script-src or default-src to the policy, for example"
+            " default-src 'self'",
+            citation,
+        )]
     return [_mk(
         "HDR-005", Severity.MEDIUM,
         "Content-Security-Policy header is missing on an HTML response",
@@ -238,65 +252,120 @@ def _check_csp_missing(response, path, options, context):
 
 def _check_csp_unsafe(response, path, options, context):
     citation = (
-        "W3C CSP Level 3 (unsafe-inline and unsafe-eval defeat XSS"
-        " mitigation); OWASP Secure Headers Project"
+        "W3C CSP Level 3 sections 6.7.3.2 and 6.8.3 (unsafe-inline and"
+        " unsafe-eval defeat XSS mitigation); OWASP Secure Headers"
+        " Project"
     )
-    v = response.get("Content-Security-Policy")
-    if not v:
-        return []
-    lv = v.lower()
-    bad: List[str] = []
-    if "'unsafe-inline'" in lv:
-        bad.append("'unsafe-inline'")
-    if "'unsafe-eval'" in lv:
-        bad.append("'unsafe-eval'")
-    if "'unsafe-hashes'" in lv:
-        bad.append("'unsafe-hashes'")
-    if not bad:
+    found = csp.policies(response)
+    script_elements = csp.limiting_scripts(found, *csp.SCRIPT_ELEMENTS)
+    script_attributes = csp.limiting_scripts(found, *csp.SCRIPT_ATTRIBUTES)
+    script_eval = csp.limiting_scripts(found, *csp.SCRIPT_EVAL)
+    severity = Severity.MEDIUM
+    allowed: List[str] = []
+    hints: List[str] = []
+
+    inline: List[str] = []
+    if csp.all_match(script_elements, csp.allows_inline_script):
+        inline.append("inline scripts")
+    if csp.all_match(script_attributes, csp.allows_inline_script):
+        inline.append("inline event handlers")
+    if inline:
+        severity = Severity.HIGH
+        allowed.append(" and ".join(inline) + " ('unsafe-inline')")
+        hints.append(
+            "replace 'unsafe-inline' with a nonce or hash-source"
+        )
+    if csp.all_match(
+        script_eval, lambda s: csp.has_keyword(s, "'unsafe-eval'")
+    ):
+        severity = Severity.HIGH
+        allowed.append("code built from strings ('unsafe-eval')")
+        hints.append("drop 'unsafe-eval' entirely")
+    if any(
+        csp.all_match(
+            lists, lambda s: csp.has_keyword(s, "'unsafe-hashes'")
+        )
+        for lists in (script_elements, script_attributes)
+    ):
+        allowed.append("hashed inline event handlers ('unsafe-hashes')")
+        hints.append(
+            "move event handlers into a script file and drop"
+            " 'unsafe-hashes'"
+        )
+    if any(
+        csp.all_match(
+            csp.limiting(found, *chain), csp.allows_inline_style
+        )
+        for chain in (csp.STYLE_ELEMENTS, csp.STYLE_ATTRIBUTES)
+    ):
+        allowed.append("inline styles ('unsafe-inline')")
+        hints.append(
+            "move inline styles into a stylesheet, or allow them with a"
+            " nonce or hash-source"
+        )
+    if not allowed:
         return []
     return [_mk(
-        "HDR-006", Severity.HIGH,
-        "Content-Security-Policy contains " + ", ".join(bad),
+        "HDR-006", severity,
+        "Content-Security-Policy allows " + ", ".join(allowed),
         "Content-Security-Policy", path,
-        "replace 'unsafe-inline' with a nonce or hash-source; drop"
-        " 'unsafe-eval' entirely",
+        "; ".join(hints),
         citation,
     )]
 
 
 def _check_csp_wildcard_script(response, path, options, context):
-    citation = "W3C CSP Level 3; a wildcard script-src accepts any origin"
-    v = response.get("Content-Security-Policy")
-    if not v:
-        return []
-    # Look at script-src (if present) OR default-src used as fallback.
-    directives = _parse_csp_directives(v)
-    src = directives.get("script-src") or directives.get("script-src-elem")
-    if src is None:
-        src = directives.get("default-src")
-    if not src:
-        return []
-    # Flag an unqualified '*' token (not a scheme-constrained one like
-    # 'https:' and not a specific host).
-    if any(t == "*" for t in src):
+    citation = (
+        "W3C CSP Level 3 sections 6.8.3 and 8.2; a wildcard script-src"
+        " accepts any origin"
+    )
+    lists = csp.limiting_scripts(
+        csp.policies(response), *csp.SCRIPT_ELEMENTS
+    )
+    if csp.all_match(
+        lists,
+        lambda s: bool(csp.wildcard_sources(s))
+        and not csp.has_keyword(s, "'strict-dynamic'"),
+    ):
+        seen: List[str] = []
+        for sources in lists:
+            for source in csp.wildcard_sources(sources):
+                if source not in seen:
+                    seen.append(source)
+        parts: List[str] = []
+        if csp.all_match(lists, lambda s: bool(csp.any_site_sources(s))):
+            any_site = csp.any_site_sources(seen)
+            seen = [s for s in seen if s not in any_site]
+            parts.append(
+                "accepts scripts from any host ("
+                + ", ".join(any_site) + ")"
+            )
+        if seen:
+            # blob: and data: name no host.
+            parts.append(
+                "uses a scheme-only script source ("
+                + ", ".join(seen) + ")"
+            )
         return [_mk(
             "HDR-007", Severity.MEDIUM,
-            "Content-Security-Policy script-src accepts * (any origin)",
+            "Content-Security-Policy " + " and ".join(parts),
             "Content-Security-Policy", path,
-            "replace '*' with a specific allowlist of script origins",
+            "replace '*' and scheme-only sources with specific hosts or"
+            " nonce-based sources",
             citation,
         )]
-    # Flag scheme-only wildcards for script-src (https:, http:, data:
-    # all accept any host on that scheme).
-    schemeish = [t for t in src if t.endswith(":")]
-    if schemeish:
+    # Every policy is enforced, so one that blocks all scripts is enough.
+    if any(
+        csp.has_keyword(s, "'strict-dynamic'")
+        and not csp.has_nonce_or_hash(s)
+        for s in lists
+    ):
         return [_mk(
-            "HDR-007", Severity.MEDIUM,
-            "Content-Security-Policy script-src uses a scheme-only"
-            " source (" + ", ".join(schemeish) + ")",
+            "HDR-007", Severity.INFO,
+            "Content-Security-Policy has 'strict-dynamic' without a"
+            " nonce or hash; such a policy blocks every script",
             "Content-Security-Policy", path,
-            "replace scheme-only sources with specific host or"
-            " nonce-based sources",
+            "add a nonce or hash-source for the scripts the page needs",
             citation,
         )]
     return []
@@ -324,27 +393,76 @@ def _check_x_content_type_options(response, path, options, context):
     )]
 
 
+# HTML Standard, "The X-Frame-Options header": several different values
+# block framing when one of these is among them.
+_XFO_KNOWN = frozenset({"deny", "sameorigin", "allowall"})
+
+
+def _framing_gap(response: Response) -> Optional[Tuple[str, str]]:
+    """Return (header, reason) when any site may frame the page, None
+    when the page is protected.
+    """
+    ancestors = csp.limiting(csp.policies(response), "frame-ancestors")
+    if ancestors:
+        if not all(csp.any_site_sources(s) for s in ancestors):
+            return None
+        reason = "CSP frame-ancestors accepts any site"
+        if response.has("X-Frame-Options"):
+            reason += (
+                ", and browsers ignore X-Frame-Options when"
+                " frame-ancestors is present"
+            )
+        return "Content-Security-Policy", reason
+    values = {
+        v.strip().lower()
+        for header in response.get_all("X-Frame-Options")
+        for v in header.split(",")
+    }
+    if not values:
+        return "X-Frame-Options", (
+            "neither X-Frame-Options nor CSP frame-ancestors is set"
+        )
+    if len(values) > 1:
+        if values & _XFO_KNOWN:
+            return None
+        return "X-Frame-Options", (
+            "none of the X-Frame-Options values is one that browsers"
+            " know"
+        )
+    value = values.pop()
+    if value in ("deny", "sameorigin"):
+        return None
+    if value.split()[:1] == ["allow-from"]:
+        reason = "ALLOW-FROM is ignored by current browsers"
+    elif value == "allowall":
+        reason = "X-Frame-Options ALLOWALL lets any site frame the page"
+    elif not value:
+        reason = "X-Frame-Options is empty"
+    else:
+        reason = (
+            "X-Frame-Options value '" + value + "' is ignored by"
+            " browsers"
+        )
+    return "X-Frame-Options", reason
+
+
 def _check_frame_protections(response, path, options, context):
     citation = (
-        "OWASP Secure Headers Project; CSP frame-ancestors supersedes"
+        "OWASP Secure Headers Project; HTML Standard, The"
+        " X-Frame-Options header; CSP frame-ancestors supersedes"
         " X-Frame-Options; one or the other must be present"
     )
     if not is_html_like(response):
         return []
-    csp = response.get("Content-Security-Policy")
-    xfo = response.get("X-Frame-Options")
-    if csp:
-        directives = _parse_csp_directives(csp)
-        if "frame-ancestors" in directives:
-            return []
-    if xfo:
+    gap = _framing_gap(response)
+    if gap is None:
         return []
+    header, reason = gap
     return [_mk(
         "HDR-009", Severity.MEDIUM,
-        "No clickjacking protection: neither X-Frame-Options nor"
-        " CSP frame-ancestors is set",
-        "X-Frame-Options", path,
-        "set 'X-Frame-Options: DENY' or add 'frame-ancestors \\'none\\''"
+        "No clickjacking protection: " + reason,
+        header, path,
+        "set 'X-Frame-Options: DENY' or add \"frame-ancestors 'none'\""
         " to the CSP",
         citation,
     )]
@@ -454,7 +572,7 @@ def _check_permissions_policy(response, path, options, context):
 
 
 def _check_server_banner(response, path, options, context):
-    citation = "OWASP ASVS v4 V14.3.2 (disable verbose version banners)"
+    citation = "OWASP ASVS v4.0.3 V14.3.3 (disable verbose version banners)"
     out: List[Finding] = []
     server = response.get("Server")
     if server and _looks_versioned(server):
@@ -481,7 +599,8 @@ def _check_server_banner(response, path, options, context):
 
 def _check_cookie_secure(response, path, options, context):
     citation = (
-        "IETF RFC 6265bis section 5.5 (Secure attribute);"
+        "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+        " sections 4.1.2.5 and 5.6.5 (Secure attribute);"
         " OWASP ASVS v4 V3.4.1"
     )
     if not _is_https(response, options):
@@ -504,7 +623,8 @@ def _check_cookie_secure(response, path, options, context):
 
 def _check_cookie_httponly(response, path, options, context):
     citation = (
-        "IETF RFC 6265bis section 5.6 (HttpOnly attribute);"
+        "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+        " sections 4.1.2.6 and 5.6.6 (HttpOnly attribute);"
         " OWASP ASVS v4 V3.4.2"
     )
     out: List[Finding] = []
@@ -526,7 +646,8 @@ def _check_cookie_httponly(response, path, options, context):
 
 def _check_cookie_samesite(response, path, options, context):
     citation = (
-        "IETF RFC 6265bis section 5.4 (SameSite attribute);"
+        "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+        " sections 4.1.2.7 and 5.6.7 (SameSite attribute);"
         " OWASP ASVS v4 V3.4.3"
     )
     out: List[Finding] = []
@@ -547,19 +668,19 @@ def _check_cookie_samesite(response, path, options, context):
 
 
 def _check_cookie_prefix_constraints(response, path, options, context):
-    # RFC 6265bis section 4.1.3 attaches additional client-side
-    # constraints to two cookie-name prefixes. The match is
-    # case-sensitive (RFC 6265bis sections 4.1.3.1 and 4.1.3.2 both
+    # The rfc6265bis draft, section 4.1.3, attaches additional
+    # client-side constraints to two cookie-name prefixes. The match is
+    # case-sensitive (sections 4.1.3.1 and 4.1.3.2 of the draft both
     # specify "case-sensitive match"). A cookie that fails a prefix
     # constraint is "ignored entirely" by the browser's storage model
-    # (RFC 6265bis section 5.5), so the operator's intended session
-    # posture is dead at the client with no header-level signal: the
-    # cookie never stores, the session never persists, yet the server
-    # emitted a correct-looking Set-Cookie line.
+    # (section 5.7), so the operator's intended session posture is dead
+    # at the client with no header-level signal: the cookie never
+    # stores, the session never persists, yet the server emitted a
+    # correct-looking Set-Cookie line.
     citation = (
-        "IETF RFC 6265bis section 4.1.3.1 (__Secure- prefix) and"
-        " section 4.1.3.2 (__Host- prefix); section 5.5 storage model"
-        " ignores the cookie when prefix constraints are not met"
+        "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+        " sections 4.1.3 (cookie name prefixes) and 5.7 (storage model:"
+        " the cookie is ignored when prefix constraints are not met)"
     )
     out: List[Finding] = []
     for raw in response.get_all("Set-Cookie"):
@@ -573,7 +694,8 @@ def _check_cookie_prefix_constraints(response, path, options, context):
                     "HDR-017", Severity.HIGH,
                     "Set-Cookie '" + name + "' has the '__Secure-'"
                     " prefix but no Secure attribute; browsers silently"
-                    " reject the cookie (RFC 6265bis 4.1.3.1)",
+                    " reject the cookie (rfc6265bis draft,"
+                    " section 4.1.3)",
                     "Set-Cookie", path,
                     "add the Secure attribute, or drop the '__Secure-'"
                     " prefix if the cookie is not HTTPS-only",
@@ -585,6 +707,9 @@ def _check_cookie_prefix_constraints(response, path, options, context):
             if "secure" not in attrs:
                 violations.append("Secure attribute is missing")
             cookie_path = attrs.get("path")
+            if cookie_path is True:
+                # "Path" without "=" is an empty path.
+                cookie_path = ""
             if cookie_path is None:
                 violations.append(
                     "Path attribute is missing (must be '/')"
@@ -603,8 +728,8 @@ def _check_cookie_prefix_constraints(response, path, options, context):
                     "Set-Cookie '" + name + "' has the '__Host-' prefix"
                     " but violates its constraints: "
                     + "; ".join(violations)
-                    + "; browsers silently reject the cookie (RFC"
-                    " 6265bis 4.1.3.2)",
+                    + "; browsers silently reject the cookie"
+                    " (rfc6265bis draft, section 4.1.3)",
                     "Set-Cookie", path,
                     "ensure the cookie is set with Secure, Path=/, and"
                     " no Domain attribute; otherwise drop the '__Host-'"
@@ -634,25 +759,6 @@ def _check_cors_credentials_wildcard(response, path, options, context):
             citation,
         )]
     return []
-
-
-# ---------------------------------------------------------------------------
-# CSP parse helper.
-# ---------------------------------------------------------------------------
-
-def _parse_csp_directives(value: str) -> dict:
-    """Return directive -> list[source] for a CSP header value."""
-    out: dict = {}
-    for part in value.split(";"):
-        part = part.strip()
-        if not part:
-            continue
-        tokens = part.split()
-        if not tokens:
-            continue
-        name = tokens[0].lower()
-        out[name] = tokens[1:]
-    return out
 
 
 def _looks_versioned(server: str) -> bool:
@@ -720,7 +826,10 @@ REGISTRY: List[Rule] = [
     Rule(
         id="HDR-005",
         severity=Severity.MEDIUM,
-        title="Content-Security-Policy is missing on HTML",
+        title=(
+            "Content-Security-Policy is missing or limits no scripts on"
+            " HTML"
+        ),
         description=(
             "CSP is the only header that meaningfully mitigates XSS"
             " once it has reached the browser."
@@ -731,9 +840,12 @@ REGISTRY: List[Rule] = [
     Rule(
         id="HDR-006",
         severity=Severity.HIGH,
-        title="Content-Security-Policy contains unsafe-inline / unsafe-eval",
+        title="Content-Security-Policy allows inline code or unsafe-eval",
         description=(
-            "unsafe-inline and unsafe-eval defeat CSP's XSS mitigation."
+            "Inline scripts and unsafe-eval defeat CSP's XSS mitigation"
+            " (HIGH). Inline styles alone, or unsafe-hashes, weaken it"
+            " (MEDIUM). Fallbacks that current browsers ignore next to a"
+            " nonce, a hash or strict-dynamic do not count."
         ),
         citation="W3C CSP Level 3; OWASP Secure Headers Project",
         check=_check_csp_unsafe,
@@ -747,7 +859,8 @@ REGISTRY: List[Rule] = [
         ),
         description=(
             "A wildcard script-src accepts any origin, which collapses"
-            " CSP's XSS mitigation."
+            " CSP's XSS mitigation. strict-dynamic without a nonce or"
+            " hash is reported as INFO, because it blocks every script."
         ),
         citation="W3C CSP Level 3",
         check=_check_csp_wildcard_script,
@@ -768,10 +881,14 @@ REGISTRY: List[Rule] = [
         severity=Severity.MEDIUM,
         title="No clickjacking protection on HTML",
         description=(
-            "Neither X-Frame-Options nor CSP frame-ancestors is set;"
-            " the response is framable by any origin."
+            "Neither X-Frame-Options nor CSP frame-ancestors stops other"
+            " sites, either because both are absent or because browsers"
+            " ignore the value; the response is framable by any origin."
         ),
-        citation="OWASP Secure Headers Project",
+        citation=(
+            "OWASP Secure Headers Project; HTML Standard, The"
+            " X-Frame-Options header"
+        ),
         check=_check_frame_protections,
     ),
     Rule(
@@ -810,7 +927,7 @@ REGISTRY: List[Rule] = [
             "A versioned Server header or an X-Powered-By line reveals"
             " implementation detail with no benefit to the client."
         ),
-        citation="OWASP ASVS v4 V14.3.2",
+        citation="OWASP ASVS v4.0.3 V14.3.3",
         check=_check_server_banner,
     ),
     Rule(
@@ -821,7 +938,10 @@ REGISTRY: List[Rule] = [
             "A cookie set without Secure can be captured over an"
             " unencrypted protocol downgrade."
         ),
-        citation="IETF RFC 6265bis section 5.5; OWASP ASVS v4 V3.4.1",
+        citation=(
+            "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+            " sections 4.1.2.5 and 5.6.5; OWASP ASVS v4 V3.4.1"
+        ),
         check=_check_cookie_secure,
     ),
     Rule(
@@ -832,7 +952,10 @@ REGISTRY: List[Rule] = [
             "A cookie without HttpOnly is reachable from"
             " document.cookie and widens the XSS impact surface."
         ),
-        citation="IETF RFC 6265bis section 5.6; OWASP ASVS v4 V3.4.2",
+        citation=(
+            "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+            " sections 4.1.2.6 and 5.6.6; OWASP ASVS v4 V3.4.2"
+        ),
         check=_check_cookie_httponly,
     ),
     Rule(
@@ -843,7 +966,10 @@ REGISTRY: List[Rule] = [
             "An absent SameSite attribute leaves the cookie attached"
             " to cross-site requests under legacy browser rules."
         ),
-        citation="IETF RFC 6265bis section 5.4; OWASP ASVS v4 V3.4.3",
+        citation=(
+            "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+            " sections 4.1.2.7 and 5.6.7; OWASP ASVS v4 V3.4.3"
+        ),
         check=_check_cookie_samesite,
     ),
     Rule(
@@ -865,16 +991,17 @@ REGISTRY: List[Rule] = [
         severity=Severity.HIGH,
         title=(
             "Set-Cookie with '__Secure-' or '__Host-' prefix violates"
-            " its RFC 6265bis constraints"
+            " its constraints"
         ),
         description=(
             "A cookie whose name begins with '__Secure-' or '__Host-'"
             " is silently ignored by the browser unless the attached"
-            " RFC 6265bis section 4.1.3 constraints are met; the"
+            " constraints of the rfc6265bis draft are met; the"
             " session never stores at the client."
         ),
         citation=(
-            "IETF RFC 6265bis sections 4.1.3.1, 4.1.3.2, and 5.5"
+            "IETF Internet-Draft draft-ietf-httpbis-rfc6265bis-22"
+            " sections 4.1.3 and 5.7 (storage model)"
         ),
         check=_check_cookie_prefix_constraints,
     ),
@@ -891,11 +1018,28 @@ def run_all(
     for rule in REGISTRY:
         if not options.rule_enabled(rule.id):
             continue
-        if rule.severity is Severity.INFO and not (
-            options.strict or options.include_info
-        ):
-            continue
-        out.extend(rule.check(response, path, options, context))
+        try:
+            findings = rule.check(response, path, options, context)
+        except Exception as e:
+            # A rule bug must not crash the scan or pass as clean.
+            findings = [_mk(
+                rule.id, Severity.HIGH,
+                "rule crashed: " + repr(e),
+                "", path,
+                "This is a headerscheck bug. Please report it with the"
+                " input that triggered it.",
+                rule.citation,
+            )]
+        for f in findings:
+            # One rule can report several severities, so the finding
+            # decides, not the rule.
+            if f.severity is Severity.INFO and not (
+                options.strict or options.include_info
+            ):
+                continue
+            out.append(replace(
+                f, entry=response.entry, url=printable_url(response.url),
+            ))
     out.sort(key=lambda f: (f.path, f.rule_id))
     return out
 

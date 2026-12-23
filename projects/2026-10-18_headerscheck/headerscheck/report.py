@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TextIO
 
-from .types import ScanResult, Severity
+from .types import Finding, ScanResult, Severity
 
 
 _SEVERITY_ORDER = (Severity.HIGH, Severity.MEDIUM, Severity.INFO)
@@ -28,13 +28,32 @@ def _visible(text: str) -> str:
     return "".join(out)
 
 
+def _location(f: Finding, result: ScanResult) -> str:
+    """The path, and which response when the file holds several."""
+    if f.entry is None or f.path not in result.multi_response_paths:
+        return f.path
+    out = f.path + "#entry=" + str(f.entry)
+    if f.url:
+        out += " " + f.url
+    return out
+
+
+def _skipped(result: ScanResult) -> str:
+    out = ""
+    if result.files_skipped:
+        out += " files-skipped=" + str(result.files_skipped)
+    if result.interim_skipped:
+        out += " interim-skipped=" + str(result.interim_skipped)
+    return out
+
+
 def write_text(result: ScanResult, stream: TextIO) -> None:
     if not result.findings:
         stream.write(
             "headerscheck: " + result.verdict.value
             + "; files=" + str(result.files_scanned)
             + " responses=" + str(result.responses_scanned)
-            + " findings=0\n"
+            + " findings=0" + _skipped(result) + "\n"
         )
         return
     by_sev = {s: [f for f in result.findings if f.severity is s]
@@ -44,7 +63,7 @@ def write_text(result: ScanResult, stream: TextIO) -> None:
             header = f.header or "(none)"
             stream.write(
                 sev.value + " " + f.rule_id
-                + " " + _visible(f.path)
+                + " " + _visible(_location(f, result))
                 + " [" + _visible(header) + "]: "
                 + _visible(f.message) + "\n"
             )
@@ -56,7 +75,8 @@ def write_text(result: ScanResult, stream: TextIO) -> None:
         "headerscheck: " + result.verdict.value
         + "; files=" + str(result.files_scanned)
         + " responses=" + str(result.responses_scanned)
-        + " findings=" + str(len(result.findings)) + "\n"
+        + " findings=" + str(len(result.findings))
+        + _skipped(result) + "\n"
     )
 
 
