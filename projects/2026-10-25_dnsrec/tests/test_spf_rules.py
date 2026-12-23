@@ -1,4 +1,4 @@
-"""SPF rule tests (SPF-001..SPF-009)."""
+"""SPF rule tests (SPF-001..SPF-011)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import unittest
 from tests import support  # noqa: F401
 from tests.support import rule_ids, scan_zone_string
 
-from dnsrec.types import Options
+from dnsrec.types import Options, Severity
 
 
 def _ids(text, options=None):
@@ -92,6 +92,32 @@ class SPF004SoftFailTests(unittest.TestCase):
             "@  IN TXT \"v=spf1 ~all\"\n"
         )
         self.assertIn("SPF-004", _ids(text))
+
+    def _severities(self, body, options=None):
+        text = "example.test.  IN TXT \"" + body + "\"\n"
+        return [f.severity for f in scan_zone_string(text, options)
+                if f.rule_id == "SPF-004"]
+
+    def test_no_authorised_sender_stays_medium(self):
+        for body in ("v=spf1 ~all", "v=spf1 -ip4:192.0.2.1 ~all",
+                     "v=spf1 exp=why.example.net ~all"):
+            with self.subTest(body=body):
+                self.assertEqual(self._severities(body), [Severity.MEDIUM])
+
+    def test_sending_domain_is_info(self):
+        # M3AAWG recommends ~all for domains that send mail.
+        for body in ("v=spf1 include:_spf.example.net ~all",
+                     "v=spf1 +mx ~all", "v=spf1 a/24 ~all",
+                     "v=spf1 ip6:2001:db8::/32 ~all"):
+            with self.subTest(body=body):
+                self.assertEqual(self._severities(body), [])
+                self.assertEqual(
+                    self._severities(body, Options(include_info=True)),
+                    [Severity.INFO])
+
+    def test_hard_fail_clean(self):
+        self.assertEqual(
+            self._severities("v=spf1 mx -all", Options(strict=True)), [])
 
 
 class SPF005NoAllTests(unittest.TestCase):
@@ -178,7 +204,7 @@ class SPF009WildcardTests(unittest.TestCase):
 
 
 class SPF010VersionDelimiterTests(unittest.TestCase):
-    # RFC 7208 Appendix A ABNF: record = version terms *SP, with
+    # RFC 7208 section 4.5 ABNF: record = version terms *SP, with
     # terms = *( 1*SP ( directive / modifier ) ). The version section
     # must be either the entire body or followed by whitespace before
     # the first term; v=spf1-all and v=spf1include:... are discarded
@@ -244,6 +270,36 @@ class SPF010VersionDelimiterTests(unittest.TestCase):
         ids = _ids(text)
         self.assertIn("SPF-008", ids)
         self.assertNotIn("SPF-010", ids)
+
+
+class SPF011RepeatedModifierTests(unittest.TestCase):
+    def _spf(self, body):
+        return _ids("example.test.  IN TXT \"" + body + "\"\n")
+
+    def test_repeated_redirect_fires(self):
+        self.assertIn("SPF-011", self._spf(
+            "v=spf1 redirect=a.example.net REDIRECT=b.example.net"))
+
+    def test_repeated_exp_fires(self):
+        self.assertIn("SPF-011", self._spf(
+            "v=spf1 mx exp=a.example.net exp=a.example.net -all"))
+
+    def test_one_of_each_clean(self):
+        self.assertNotIn("SPF-011", self._spf(
+            "v=spf1 mx redirect=a.example.net exp=b.example.net"))
+
+
+class InheritedOwnerTests(unittest.TestCase):
+    def test_second_apex_record_with_inherited_owner(self):
+        text = (
+            "$ORIGIN example.test.\n"
+            "@  IN TXT \"v=spf1 -all\"\n"
+            "   IN TXT \"v=spf1 mx -all\"\n"
+        )
+        self.assertIn("SPF-001", _ids(text))
+
+    def test_unquoted_record_loses_its_blanks(self):
+        self.assertIn("SPF-010", _ids("example.test. TXT v=spf1 -all\n"))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ $ORIGIN example.invalid.
 ; SPF with 11 includes exceeding the 10-lookup cap (SPF-002).
 heavy         IN TXT "v=spf1 include:a.example.invalid include:b.example.invalid include:c.example.invalid include:d.example.invalid include:e.example.invalid include:f.example.invalid include:g.example.invalid include:h.example.invalid include:i.example.invalid include:j.example.invalid include:k.example.invalid -all"
 
-; SPF with soft-fail terminator (SPF-004).
+; SPF with soft-fail terminator (SPF-004; INFO, because the record
+; authorises senders).
 soft          IN TXT "v=spf1 include:_spf.example.net ~all"
 
 ; SPF with no all terminator (SPF-005).

@@ -5,7 +5,7 @@ Two contracts are locked here:
 1. Package-surface invariants - the public API this module exports
    (``__version__``, ``Severity``, ``Verdict``, ``Finding``,
    ``ScanResult``, ``ALL_RULES``, ``Rule``, and a callable ``main``),
-   plus the SPF-/DMARC-/DKIM- rule-ID convention.
+   plus the DNSREC-/SPF-/DMARC-/DKIM- rule-ID convention.
 
 2. CI-consumer invariants from defense-lab/docs/CONVENTIONS.md locked
    against the ``python -m <tool>`` subprocess entry:
@@ -38,7 +38,7 @@ PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES_DIR = os.path.join(PKG_DIR, "examples")
 
 
-_VALID_PREFIXES = ("SPF-", "DMARC-", "DKIM-")
+_VALID_PREFIXES = ("DNSREC-", "SPF-", "DMARC-", "DKIM-")
 
 
 def _run(*args: str) -> subprocess.CompletedProcess:

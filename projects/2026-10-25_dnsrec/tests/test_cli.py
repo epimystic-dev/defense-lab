@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import unittest
@@ -129,6 +131,66 @@ class StrictModeTests(unittest.TestCase):
             self.assertIn("DKIM-006", out)
         finally:
             os.remove(p)
+
+
+class RuleIdArgumentTests(unittest.TestCase):
+    def _error(self, argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                run_cli(argv)
+        self.assertEqual(caught.exception.code, 2)
+        return err.getvalue()
+
+    def test_unknown_id_is_a_usage_error(self):
+        # Before 0.2.0 a mistyped --only ran no rule and exited 0.
+        d, p = write_temp(WEAK)
+        try:
+            for flag in ("--only", "--disable"):
+                for rule_id in ("spf-001", "NOPE", "DNSREC-000",
+                                "SPF-001,SPF-003"):
+                    with self.subTest(flag=flag, rule_id=rule_id):
+                        self.assertIn(
+                            repr(rule_id), self._error([flag, rule_id, p]))
+        finally:
+            os.remove(p)
+
+    def test_disable_twice_as_the_readme_says(self):
+        text = (
+            "_dmarc.example.test. IN TXT \"v=DMARC1; p=reject;"
+            " rua=mailto:a@example.test\"\n"
+        )
+        d, p = write_temp(text)
+        try:
+            self.assertEqual(run_cli([p])[0], 1)
+            rc, out, _ = run_cli(
+                ["--disable", "DMARC-006", "--disable", "DMARC-007", p])
+            self.assertEqual(rc, 0, out)
+        finally:
+            os.remove(p)
+        readme = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "README.md")
+        with open(readme, encoding="utf-8") as f:
+            self.assertNotIn("--disable DMARC-006 DMARC-007", f.read())
+
+
+class ExitCodeTests(unittest.TestCase):
+    def _rc(self, text, *flags):
+        d, p = write_temp(text)
+        try:
+            return run_cli(list(flags) + [p])[0]
+        finally:
+            os.remove(p)
+
+    def test_empty_file_is_not_clean(self):
+        self.assertEqual(self._rc(""), 2)
+        self.assertEqual(self._rc("", "--kind", "spf"), 2)
+
+    def test_pct_zero_is_visible_by_default(self):
+        self.assertEqual(self._rc(
+            "_dmarc.example.test. IN TXT \"v=DMARC1; p=reject; pct=0;"
+            " adkim=s; aspf=s; rua=mailto:a@example.test\"\n"), 1)
 
 
 if __name__ == "__main__":

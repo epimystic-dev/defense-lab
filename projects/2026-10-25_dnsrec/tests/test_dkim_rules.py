@@ -1,4 +1,4 @@
-"""DKIM rule tests (DKIM-001..DKIM-010)."""
+"""DKIM rule tests (DKIM-001..DKIM-011)."""
 
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ class DKIM010SHA1OnlyHTagTests(unittest.TestCase):
     def test_h_sha1_only_fires(self):
         # Pre-fix reproducer: a DKIM record whose h= tag lists only the
         # deprecated SHA-1 algorithm passed with ZERO findings. Per
-        # RFC 8301 section 2.1 modern signers MUST NOT sign with SHA-1
+        # RFC 8301 section 3.1 modern signers MUST NOT sign with SHA-1
         # and verifiers treat SHA-1 signatures as unsigned, while per
         # RFC 6376 section 3.6.1 verifiers reject any signature whose
         # hash is not listed in h=. The selector therefore accepts
@@ -295,6 +295,25 @@ class DKIM010SHA1OnlyHTagTests(unittest.TestCase):
             "sel._domainkey  IN TXT \"v=DKIM1; k=rsa; p=aGVsbG8=\"\n"
         )
         self.assertNotIn("DKIM-010", _ids(text))
+
+
+class DKIM011RepeatedTagTests(unittest.TestCase):
+    def _dkim(self, body):
+        return _ids("sel._domainkey.example.test. TXT \"" + body + "\"\n")
+
+    def test_repeated_key_fires(self):
+        # Before DKIM-011 the last value won and the record was clean.
+        self.assertIn(
+            "DKIM-011", self._dkim("v=DKIM1; k=rsa; p=; p=aGVsbG8="))
+
+    def test_each_tag_once_clean(self):
+        self.assertNotIn(
+            "DKIM-011", self._dkim("v=DKIM1; k=rsa; n=a=b; p=aGVsbG8="))
+
+    def test_tag_names_are_case_sensitive(self):
+        # RFC 6376 section 3.2: P= is another, unknown tag.
+        self.assertNotIn(
+            "DKIM-011", self._dkim("v=DKIM1; P=x; p=aGVsbG8="))
 
 
 if __name__ == "__main__":

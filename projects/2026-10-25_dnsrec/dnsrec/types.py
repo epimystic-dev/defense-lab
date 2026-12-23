@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+
+if TYPE_CHECKING:
+    from .rules import ZoneIndex
 
 
 class Severity(str, Enum):
@@ -41,6 +44,27 @@ class Record:
     value: str            # the TXT body with surrounding quotes stripped and continuations joined
     line: int             # 1-based line number of the record's first line in the source
     raw: str              # the full source line as read (newline stripped)
+
+
+@dataclass
+class ZoneText:
+    """What one zone file holds, as read by parse.parse_zone."""
+
+    # The TXT records, which are the ones the rules judge.
+    records: List[Record] = field(default_factory=list)
+    # Owner name -> record types seen there, for every known type.
+    types: Dict[str, Set[str]] = field(default_factory=dict)
+    # Every $ORIGIN value, made absolute.
+    origins: List[str] = field(default_factory=list)
+    # The numbers of the lines that hold no known record type.
+    unrecognised: List[int] = field(default_factory=list)
+    # Those among them that seem to hold an SPF, DMARC or DKIM record.
+    unread_mail: List[int] = field(default_factory=list)
+    # The first lines of SPF, DMARC or DKIM records that were read only in
+    # part, because a quoted string or a parenthesis is not closed.
+    cut_short: List[int] = field(default_factory=list)
+    # (line, directive) for each directive that was not followed.
+    not_followed: List[Tuple[int, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -101,6 +125,9 @@ class Options:
     # record value of the given kind, bypassing the BIND zone shape.
     # Useful for feeding the output of `dig +short TXT <name>`.
     force_kind: Optional[RecordKind] = None
+    # Filled in by the scanner, not by the CLI: every zone file of the
+    # run, for DMARC-015, which looks into the destination's zone.
+    zones: Optional[ZoneIndex] = None
 
     def rule_enabled(self, rule_id: str) -> bool:
         if self.only and rule_id not in self.only:
@@ -115,6 +142,7 @@ __all__ = [
     "Verdict",
     "RecordKind",
     "Record",
+    "ZoneText",
     "Finding",
     "ScanResult",
     "Options",

@@ -2,7 +2,7 @@
 
 Reads a BIND-style zone file (or one-record-per-line TXT export) the
 operator has saved and reports posture defects against public email-
-authentication guidance (IETF RFC 7208, RFC 7489, RFC 6376, RFC 8463,
+authentication guidance (IETF RFC 7208, RFC 9989, RFC 6376, RFC 8463,
 NIST SP 800-177, and the M3AAWG Email Authentication Best Common
 Practices).
 
@@ -11,7 +11,7 @@ Zero dependencies. Python 3.9+.
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .rules import REGISTRY, Check, Rule
 from .types import Finding, Options, ScanResult, Severity, Verdict

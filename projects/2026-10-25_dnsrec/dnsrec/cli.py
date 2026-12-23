@@ -13,6 +13,7 @@ from typing import Optional, Sequence, TextIO
 
 from . import __version__
 from .report import write_json, write_text
+from .rules import REGISTRY
 from .scanner import scan_paths
 from .types import Options, RecordKind
 from .verdict import exit_code
@@ -24,7 +25,7 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         description=(
             "Static posture linter for SPF, DMARC, and DKIM DNS records."
             " Reads a BIND-style zone file the operator has saved and"
-            " reports posture defects against RFC 7208 (SPF), RFC 7489"
+            " reports posture defects against RFC 7208 (SPF), RFC 9989"
             " (DMARC), RFC 6376 (DKIM), RFC 8463 (DKIM Ed25519),"
             " NIST SP 800-177, and M3AAWG BCP. Does not query any DNS"
             " server."
@@ -68,10 +69,17 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         help=(
             "treat each non-blank line in each input as a bare record"
             " value of the given kind (useful for feeding"
-            " dig +short TXT output)"
+            " dig +short TXT output); lines of another kind are dropped"
         ),
     )
-    return p.parse_args(list(argv))
+    args = p.parse_args(list(argv))
+    known = {rule.id for rule in REGISTRY}
+    for flag, ids in (("--only", args.only), ("--disable", args.disable)):
+        for rule_id in ids:
+            if rule_id not in known:
+                p.error("argument " + flag + ": unknown rule id: "
+                        + repr(rule_id))
+    return args
 
 
 def main(
