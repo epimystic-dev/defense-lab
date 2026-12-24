@@ -69,7 +69,8 @@ The CLI exits:
 
 - `0` healthy
 - `1` needs-attention (MEDIUM findings only, or INFO under `--strict`)
-- `2` unhealthy (any HIGH finding, or unreadable input)
+- `2` unhealthy (any HIGH finding, or unreadable input), and for a
+  usage error or an internal error, which prints one line on stderr
 
 Results go to stdout; diagnostics go to stderr, so `--json` output can
 be piped into another tool unread. `--disable` and `--only` accept only
@@ -185,6 +186,17 @@ adds an INFO line to a scanned override file (see below).
 - **DC-012 (not evaluated)**: a file that relies on `x-` templates and
   merge keys gives one finding per service. Use `--disable DC-012` if
   you accept that part of the file is not checked.
+
+## Changes in 0.2.1
+
+- An internal error, for example on a compose file with a thousand
+  nested levels, ends with exit code 2 and one line on stderr. Before,
+  it printed a traceback and ended with 1, the code for warnings only.
+- `examples/weak_Dockerfile` no longer holds the line that pipes a
+  download into a shell (DKF-006), because this lab does not store such
+  lines as files. The tests add it in memory.
+- Building from source needs setuptools 77.0.3 or later, because the
+  package states its licence in the current form.
 
 ## Changes in 0.2.0
 

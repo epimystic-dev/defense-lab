@@ -1,17 +1,17 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "headerscheck"
-version = "0.2.0"
+version = "0.2.1"
 description = "Static security-header posture linter for saved HTTP responses - flags seventeen posture defects against OWASP Secure Headers, OWASP ASVS v4, the IETF rfc6265bis draft, and RFC 6797."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 keywords = ["http", "security-headers", "owasp", "hsts", "csp", "linter", "defender"]
 classifiers = [
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",

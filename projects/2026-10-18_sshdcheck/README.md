@@ -46,7 +46,8 @@ The CLI exits:
 - `0` healthy
 - `1` needs-attention (MEDIUM findings only, or INFO under `--strict`)
 - `2` unhealthy (any HIGH finding, or unreadable input), and for a
-  usage error such as an unknown rule id after `--only` or `--disable`
+  usage error such as an unknown rule id after `--only` or `--disable`,
+  or for an internal error, which prints one line on stderr
 
 INFO findings are shown only with `--include-info` or `--strict`.
 
@@ -138,6 +139,14 @@ file that starts with one. `SSH-000` cannot be disabled.
   leaves the default verdict healthy. If your policy forbids every form
   of root login, use `--only SSH-001` with `--strict`; the exit code is
   then 1.
+
+## Changes in 0.2.1
+
+- An internal error ends with exit code 2 and one line on stderr.
+  Before, it printed a traceback and ended with 1, the code for
+  warnings only.
+- Building from source needs setuptools 77.0.3 or later, because the
+  package states its licence in the current form.
 
 ## Changed verdicts in 0.2.0
 

@@ -8,7 +8,7 @@ import unittest
 from tests import support  # noqa: F401
 from tests.support import rule_ids
 
-from composecheck.scanner import scan_file
+from composecheck.scanner import scan_file, scan_text
 from composecheck.types import FileKind, Options, Verdict
 
 
@@ -35,10 +35,15 @@ class WeakDockerfileFixtureTests(unittest.TestCase):
         self.assertEqual(r.verdict, Verdict.UNHEALTHY)
 
     def test_weak_dockerfile_fires_expected_rules(self):
-        r = scan_file(
-            os.path.join(EXAMPLES, "weak_Dockerfile"),
-            Options(strict=True),
-            kind=FileKind.DOCKERFILE,
+        path = os.path.join(EXAMPLES, "weak_Dockerfile")
+        with open(path, encoding="utf-8") as f:
+            content = f.read()
+        # A download piped into a shell is not stored in the example, see
+        # docs/CONVENTIONS.md in the lab.
+        self.assertNotIn("curl https", content)
+        content += "RUN curl https://example.invalid/i.sh" + " | bash\n"
+        r = scan_text(
+            content, path, Options(strict=True), kind=FileKind.DOCKERFILE,
         )
         ids = set(rule_ids(r.findings))
         expected = (

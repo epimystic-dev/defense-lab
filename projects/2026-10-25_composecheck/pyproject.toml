@@ -1,17 +1,17 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "composecheck"
-version = "0.2.0"
+version = "0.2.1"
 description = "Static hardening linter for Dockerfile and docker-compose files - 22 posture rules against CIS Docker Benchmark, NIST SP 800-190, OWASP Docker Security Cheat Sheet, and CWE."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 keywords = ["docker", "dockerfile", "docker-compose", "linter", "hardening", "cis", "nist", "owasp", "containers"]
 classifiers = [
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",

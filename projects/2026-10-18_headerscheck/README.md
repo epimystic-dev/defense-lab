@@ -62,7 +62,8 @@ The CLI exits:
 - `0` healthy
 - `1` needs-attention (MEDIUM findings only, or INFO under `--strict`)
 - `2` unhealthy (any HIGH finding, or unreadable input), and also a
-  usage error such as an unknown rule id after `--only` or `--disable`
+  usage error such as an unknown rule id after `--only` or `--disable`,
+  or an internal error, which prints one line on stderr
 
 Results on stdout; diagnostics on stderr.
 
@@ -160,6 +161,14 @@ verdict rollup. It cannot be disabled.
   value carries a digit.
 
 ## Changes
+
+### 0.2.1
+
+An internal error, for example on a HAR file with thousands of nested
+brackets, ends with exit code 2 and one line on stderr. Before, it
+printed a traceback and ended with 1, the code for warnings only.
+Building from source needs setuptools 77.0.3 or later, because the
+package states its licence in the current form.
 
 ### 0.2.0
 

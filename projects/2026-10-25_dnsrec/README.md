@@ -73,10 +73,19 @@ The CLI exits:
 - `0` healthy
 - `1` needs-attention (MEDIUM findings only, or INFO under `--strict`)
 - `2` unhealthy (any HIGH finding, or input that is unreadable or holds
-  no record), or a usage error
+  no record), or a usage error, or an internal error, which prints one
+  line on stderr
 
 Results go to stdout; diagnostics go to stderr, so `--json` output can
 be piped into another tool unread.
+
+## Changes in 0.2.1
+
+- An internal error ends with exit code 2 and one line on stderr.
+  Before, it printed a traceback and ended with 1, the code for
+  warnings only.
+- Building from source needs setuptools 77.0.3 or later, because the
+  package states its licence in the current form.
 
 ## Changed verdicts in 0.2.0
 

@@ -82,6 +82,21 @@ class PackageSurfaceTests(unittest.TestCase):
             self.assertTrue(r.citation.strip(), r.id)
 
 
+class PackageMetadataTests(unittest.TestCase):
+    def test_pyproject_states_licence_and_version_as_required(self):
+        # setuptools stops supporting the older licence forms, and refuses
+        # a licence classifier next to the current one.
+        with open(os.path.join(PKG_DIR, "pyproject.toml"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('requires = ["setuptools>=77.0.3"]\n', text)
+        self.assertIn(
+            '\nlicense = "MIT"\nlicense-files = ["LICENSE"]\n', text)
+        self.assertNotIn("License ::", text)
+        self.assertIn(
+            '\nversion = "' + dnsrec.__version__ + '"\n', text)
+
+
 class SharedContractInvariants(unittest.TestCase):
     def test_version_returns_zero(self):
         r = _run("--version")

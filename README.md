@@ -41,7 +41,7 @@ Each folder has its own README, tests and LICENSE; click through for install and
 | [composecheck](projects/2026-10-25_composecheck/) | Static hardening linter for Dockerfile and docker-compose files: twenty-two rules against CIS Docker Benchmark, NIST SP 800-190, OWASP Docker Security Cheat Sheet, and CWE. | linter |
 | [gonecheck](projects/2026-12-23_gonecheck/) | Is a retired system really gone? Looks for its names in saved DNS zones, job lists, SSH keys, account lists, configuration and inventories: twelve rules against NIST SP 800-81r3, NIST SP 800-53, CIS Controls v8, OWASP WSTG, and CWE. | linter |
 
-*The radar publishes every Monday.*
+*The radar publishes weekly.*
 
 ## How it is made (and what that means)
 
