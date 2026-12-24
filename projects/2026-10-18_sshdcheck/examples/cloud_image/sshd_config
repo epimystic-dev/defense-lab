@@ -1,0 +1,35 @@
+# cloud_image/sshd_config - every setting below is a good one. sshd still
+# takes passwords, because it reads the files of the next line first and
+# keeps the first value of each setting. Synthetic, like all examples.
+
+Include /etc/ssh/sshd_config.d/*.conf
+
+Port 22
+Protocol 2
+
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+HostbasedAuthentication no
+PubkeyAuthentication yes
+IgnoreRhosts yes
+AllowGroups ssh-users
+
+MaxAuthTries 4
+MaxStartups 10:30:60
+LoginGraceTime 60
+ClientAliveInterval 300
+ClientAliveCountMax 3
+
+DisableForwarding yes
+X11Forwarding no
+AllowTcpForwarding no
+UsePAM yes
+
+LogLevel INFO
+Banner /etc/issue.net
+
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256

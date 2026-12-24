@@ -24,15 +24,17 @@ def read_text(path: str) -> Tuple[str, str]:
     elif data.startswith(codecs.BOM_UTF16_BE):
         text = data[2:].decode("utf-16-be", errors="replace")
         note = "decoded as UTF-16"
-    elif b"\0" in data[:4096]:
-        raise UnreadableText(
-            "NUL bytes near the start; the file is binary or UTF-16"
-            " without a byte-order mark"
-        )
     else:
         text = data.decode("utf-8", errors="replace")
-    # The same line ends that open() in text mode would give.
-    return text.replace("\r\n", "\n").replace("\r", "\n"), note
+    if "\0" in text:
+        # For sshd a line ends there, so the rest could hide a setting.
+        raise UnreadableText(
+            "the file holds NUL bytes; it is binary or UTF-16 without a"
+            " byte-order mark"
+        )
+    # A line feed ends a line, as in sshd. A carriage return in front of
+    # it is dropped by the parser, and one inside a line changes nothing.
+    return text, note
 
 
 __all__ = ["UnreadableText", "read_text"]

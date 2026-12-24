@@ -110,6 +110,11 @@ class Ssh016Tests(unittest.TestCase):
             [x.severity for x in self._repeats(text)], [Severity.INFO])
         self.assertEqual(self._repeats(text, Options()), [])
 
+    def test_each_penalty_is_a_setting_of_its_own(self):
+        self.assertEqual(self._repeats(
+            "PerSourcePenalties crash:90s\nPerSourcePenalties noauth:1s\n"),
+            [])
+
     def test_list_keywords_never_fire(self):
         for keyword in (
             "Port", "ListenAddress", "HostKey", "HostCertificate",
@@ -130,6 +135,36 @@ class Ssh016Tests(unittest.TestCase):
                 self.assertEqual(
                     [x.severity for x in f], [Severity.MEDIUM])
 
+    def test_settings_of_which_the_last_line_counted(self):
+        for keyword, version in (
+                ("MaxStartups", "10.0"), ("PerSourceNetBlockSize", "10.0"),
+                ("IPQoS", "10.2"), ("StreamLocalBindMask", "10.5"),
+                ("FingerprintHash", "10.6")):
+            with self.subTest(keyword=keyword):
+                f = self._repeats(keyword + " 1\n" + keyword + " 2\n")
+                self.assertEqual([x.severity for x in f], [Severity.MEDIUM])
+                self.assertTrue(f[0].message.startswith(
+                    "already set in line 1 (1); up to OpenSSH " + version
+                    + " the last line counts"), f[0].message)
+        self.assertEqual(self._repeats(
+            "UnusedConnectionTimeout 5m\nUnusedConnectionTimeout none\n"), [])
+
+    def test_the_old_and_the_new_name_with_the_same_value(self):
+        old, new = "ChallengeResponseAuthentication", \
+            "KbdInteractiveAuthentication"
+        for a, b in ((old, new), (new, old)):
+            self.assertEqual(self._repeats(a + " no\n" + b + " no\n"), [])
+            f = self._repeats(a + " no\n" + b + " yes\n")
+            self.assertEqual([x.severity for x in f], [Severity.MEDIUM])
+
+    def test_upper_and_lower_case_of_a_word(self):
+        self.assertEqual(
+            [x.severity for x in self._repeats("UsePAM Yes\nUsePAM yes\n")],
+            [Severity.INFO])
+        self.assertEqual(
+            [x.severity for x in self._repeats("Banner /A\nBanner /a\n")],
+            [Severity.MEDIUM])
+
     def test_subsystem_fires_only_when_the_name_repeats(self):
         self.assertEqual(self._repeats(
             "Subsystem sftp internal-sftp\nSubsystem backup /bin/b\n"), [])
@@ -137,6 +172,10 @@ class Ssh016Tests(unittest.TestCase):
             "Subsystem sftp internal-sftp\nSubsystem sftp /bin/sftp\n")
         self.assertEqual(
             [(x.line, x.severity) for x in f], [(2, Severity.MEDIUM)])
+        # Before OpenSSH 9.5 sshd does not start with either of the two.
+        f = self._repeats("Subsystem sftp a\nSubsystem sftp a\n")
+        self.assertEqual([x.severity for x in f], [Severity.MEDIUM])
+        self.assertIn("refuses to start", f[0].message)
 
     def test_keyword_case_does_not_matter(self):
         f = self._repeats("GatewayPorts no\ngatewayports yes\n")
@@ -178,6 +217,21 @@ class ByteOrderMarkTests(unittest.TestCase):
         self.assertEqual((r.verdict, r.findings), (Verdict.HEALTHY, []))
         r = self._scan(data, Options(strict=True))
         self.assertEqual(r.verdict, Verdict.NEEDS_ATTENTION)
+
+    def test_a_nul_byte_is_refused_behind_a_mark_too(self):
+        # For sshd the line ends there, so the value is "yes".
+        text = _read_healthy() + "Match all\nPermitEmptyPasswords yes\0\n"
+        far = "# x\n" * 2000
+        for data in (
+                text.encode(), (far + text).encode(),
+                b"\xef\xbb\xbf" + text.encode(),
+                b"\xff\xfe" + text.encode("utf-16-le")):
+            with self.subTest(start=data[:3]):
+                r = self._scan(data)
+                self.assertEqual(
+                    _brief(r.findings, "SSH-000"),
+                    [("SSH-000", Severity.HIGH, 0)])
+                self.assertEqual(r.verdict, Verdict.UNHEALTHY)
 
     def test_utf16_reads_like_utf8(self):
         text = _read_healthy()

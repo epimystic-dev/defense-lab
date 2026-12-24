@@ -1,10 +1,10 @@
 """Rule registry for sshdcheck.
 
-Sixteen hardening-posture rules on the sshd_config directive surface,
+Twenty-six hardening-posture rules on the sshd_config directive surface,
 each citing the public control it implements. Rule IDs use the ``SSH-``
 prefix; the lab-wide shared surface exposes this list as ``ALL_RULES``.
 
-Rules are grounded in three public sources:
+Most rules are grounded in three public sources:
 
   * CIS Ubuntu Linux 24.04 LTS Benchmark v1.0.0, section 5.1 (Configure
     SSH Server) - the per-directive hardening settings most rules here
@@ -13,8 +13,11 @@ Rules are grounded in three public sources:
   * Mozilla OpenSSH Guidelines (infosec.mozilla.org/guidelines/openssh)
     - the Modern lists that SSH-011, SSH-012 and SSH-013 start from.
     SSH-013 also follows RFC 9142 and the OpenSSH defaults.
-  * NIST SP 800-53 revision 5 - AC-17 (Remote Access), IA-2 (Identifier
-    and Authentication), SC-8 (Transmission Confidentiality).
+  * NIST SP 800-53 revision 5 - AC-6, AC-7, AU-2, IA-2 and IA-5.
+
+The others cite the manual page sshd_config(5), an RFC, NIST SP 800-63B
+or SP 800-131A, or a CWE entry. CITATIONS below names the source of each
+rule.
 
 The rules capture SHAPE defects visible in the operator's saved file;
 they do not test a live sshd server. A clean run is origin-valid, not
@@ -23,24 +26,30 @@ verified-safe.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Set, Tuple
+import re
+from dataclasses import dataclass, replace
+from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 from .parse import (
+    ALL,
+    EVERYONE,
+    GLOBAL,
+    MATCH_KEYWORDS,
+    SOME,
     Directive,
-    first_global,
+    applied,
     index_by_keyword,
     split_csv_or_space,
     value_truthy,
 )
+from .include import wildcard_match
 from .types import Finding, Options, Severity
 
 
-# A check receives the index of global directives (keyword ->
-# ordered list), the raw text (unused by most rules but passed for
-# future rules), the path label, options, and the context dict (for
-# tools that need to share state across rules). It returns zero or
-# more Findings.
+# A check receives the index of the directives (keyword -> list in the
+# order of sshd), the path of the main file, its raw text, the options,
+# and the context dict, whose entry "directives" is the whole list. It
+# returns zero or more Findings.
 Check = Callable[
     [Dict[str, List[Directive]], str, str, Options, dict],
     List[Finding],
@@ -70,7 +79,7 @@ CITATIONS: Dict[str, str] = {
         " NIST SP 800-53 AC-6(2)"
     ),
     "SSH-002": (
-        "sshd_config(5); NIST SP 800-63B (August 2025) section 3.1.1"
+        "sshd_config(5); NIST SP 800-63B-4 (July 2025) section 3.1.1"
     ),
     "SSH-003": (
         _CIS + "5.1.19 PermitEmptyPasswords is disabled;"
@@ -106,6 +115,21 @@ CITATIONS: Dict[str, str] = {
     ),
     "SSH-015": _CIS + "5.1.22 UsePAM is enabled; NIST SP 800-53 AC-7",
     "SSH-016": "sshd_config(5), DESCRIPTION",
+    "SSH-017": (
+        "sshd_config(5), UsePAM and KbdInteractiveAuthentication;"
+        " NIST SP 800-63B-4 (July 2025) section 3.1.1"
+    ),
+    "SSH-018": _CIS + "5.1.21 PermitUserEnvironment is disabled",
+    "SSH-019": _CIS + "5.1.8 DisableForwarding is enabled",
+    "SSH-020": _CIS + "5.1.8 DisableForwarding is enabled",
+    "SSH-021": _CIS + "5.1.8 DisableForwarding is enabled",
+    "SSH-022": (
+        _CIS + "5.1.18 MaxStartups is configured; sshd_config(5)"
+    ),
+    "SSH-023": _CIS + "5.1.17 MaxSessions is configured",
+    "SSH-024": _CIS + "5.1.4 sshd access is configured",
+    "SSH-025": "RFC 8332; NIST SP 800-131A Rev. 2",
+    "SSH-026": "sshd_config(5), StrictModes",
 }
 
 
@@ -157,6 +181,8 @@ WEAK_MAC_PREFIXES = (
 
 CLEAN_KEX = {
     "mlkem768x25519-sha256",                 # OpenSSH default
+    "mlkem768nistp256-sha256",               # the same with P-256
+    "mlkem1024nistp384-sha384",              # the same with P-384
     "sntrup761x25519-sha512",                # OpenSSH default
     "sntrup761x25519-sha512@openssh.com",    # OpenSSH default
     "curve25519-sha256",                     # RFC 9142: SHOULD
@@ -186,35 +212,58 @@ WEAK_KEX_PREFIXES = (
     "gss-gex-sha1-",                         # RFC 9142: SHOULD NOT
 )
 
+# Key types for host keys, user keys and certificates.
+WEAK_KEY_TYPES = (
+    "ssh-rsa",                               # RFC 8332: SHA-1
+    "ssh-rsa-cert-v01@openssh.com",          # RFC 8332: SHA-1
+    "ssh-dss",                               # DSA with 1024 bits
+    "ssh-dss-cert-v01@openssh.com",          # DSA with 1024 bits
+)
+
 
 # ---------------------------------------------------------------------------
 # Rule check implementations.
 # ---------------------------------------------------------------------------
 
+def _line(d: Directive, path: str) -> str:
+    """Name the line of a directive for a reader who looks at ``path``."""
+    line = "line " + str(d.line)
+    return line + " of " + d.path if d.path not in ("", path) else line
+
+
 def _mk(
     rule_id: str,
     severity: Severity,
     message: str,
-    directive: str,
-    line: int,
+    where: Union[Directive, str],
     path: str,
     hint: str,
     citation: str,
 ) -> Finding:
+    """A finding at a directive, or about a keyword that is not set
+    (line 0). ``path`` is the main file. A directive from an included
+    file names its own.
+    """
+    if isinstance(where, str):
+        return Finding(
+            rule_id=rule_id, severity=severity, message=message,
+            directive=where, line=0, path=path, hint=hint,
+            citation=citation,
+        )
+    if where.spelled.lower() != where.keyword.lower():
+        message += "; " + where.spelled + " is an old name for it"
+    if where.block is not None:
+        message += "; the Match block of " + _line(where.block, where.path) \
+            + " applies to every connection"
     return Finding(
-        rule_id=rule_id,
-        severity=severity,
-        message=message,
-        directive=directive,
-        line=line,
-        path=path,
-        hint=hint,
-        citation=citation,
+        rule_id=rule_id, severity=severity, message=message,
+        directive=where.keyword, line=where.line, path=where.path or path,
+        hint=hint, citation=citation,
     )
 
 
 def _check_permit_root_login(index, path, content, options, context):
-    d = first_global(index, "PermitRootLogin")
+    d = applied(index, "PermitRootLogin")
     citation = CITATIONS["SSH-001"]
     if d is None:
         # OpenSSH's compiled default has drifted across versions; a
@@ -224,7 +273,7 @@ def _check_permit_root_login(index, path, content, options, context):
             "SSH-001", Severity.HIGH,
             "PermitRootLogin is not set; the saved file does not pin"
             " a posture",
-            "PermitRootLogin", 0, path,
+            "PermitRootLogin", path,
             "set PermitRootLogin no, or 'prohibit-password' only if"
             " key-only root login is a documented requirement",
             citation,
@@ -234,7 +283,7 @@ def _check_permit_root_login(index, path, content, options, context):
         return [_mk(
             "SSH-001", Severity.HIGH,
             "PermitRootLogin is yes",
-            "PermitRootLogin", d.line, path,
+            d, path,
             "set PermitRootLogin no; require login as a regular user"
             " followed by sudo",
             citation,
@@ -244,7 +293,7 @@ def _check_permit_root_login(index, path, content, options, context):
             "SSH-001", Severity.MEDIUM,
             "PermitRootLogin is " + v + "; direct root login remains"
             " enabled, keyed-only",
-            "PermitRootLogin", d.line, path,
+            d, path,
             "set PermitRootLogin no unless key-only root login is a"
             " documented requirement",
             citation,
@@ -254,7 +303,7 @@ def _check_permit_root_login(index, path, content, options, context):
             "SSH-001", Severity.INFO,
             "PermitRootLogin is forced-commands-only; root can still log"
             " in with a key that is bound to a command",
-            "PermitRootLogin", d.line, path,
+            d, path,
             "set PermitRootLogin no if your policy forbids every form of"
             " root login",
             citation,
@@ -264,7 +313,7 @@ def _check_permit_root_login(index, path, content, options, context):
     return [_mk(
         "SSH-001", Severity.MEDIUM,
         "PermitRootLogin has an unrecognised value: " + d.value,
-        "PermitRootLogin", d.line, path,
+        d, path,
         "accepted values are yes / no / prohibit-password /"
         " forced-commands-only",
         citation,
@@ -279,7 +328,7 @@ def _password_login_ruled_out(index) -> bool:
     A method may carry a submethod after a colon, as in
     ``keyboard-interactive:pam``.
     """
-    d = first_global(index, "AuthenticationMethods")
+    d = applied(index, "AuthenticationMethods")
     if d is None or not d.args:
         return False
     methods = {
@@ -291,7 +340,7 @@ def _password_login_ruled_out(index) -> bool:
 
 
 def _check_password_authentication(index, path, content, options, context):
-    d = first_global(index, "PasswordAuthentication")
+    d = applied(index, "PasswordAuthentication")
     citation = CITATIONS["SSH-002"]
     if d is None:
         # OpenSSH defaults to yes; a saved file that omits it inherits
@@ -303,7 +352,7 @@ def _check_password_authentication(index, path, content, options, context):
             "SSH-002", Severity.HIGH,
             "PasswordAuthentication is not set; the OpenSSH default is"
             " yes",
-            "PasswordAuthentication", 0, path,
+            "PasswordAuthentication", path,
             "set PasswordAuthentication no and rely on PubkeyAuthentication",
             citation,
         )]
@@ -312,7 +361,7 @@ def _check_password_authentication(index, path, content, options, context):
         return [_mk(
             "SSH-002", Severity.HIGH,
             "PasswordAuthentication is yes",
-            "PasswordAuthentication", d.line, path,
+            d, path,
             "set PasswordAuthentication no and rely on PubkeyAuthentication;"
             " passwords over SSH are the primary brute-force surface",
             citation,
@@ -322,30 +371,29 @@ def _check_password_authentication(index, path, content, options, context):
     return [_mk(
         "SSH-002", Severity.MEDIUM,
         "PasswordAuthentication has an unrecognised value: " + d.value,
-        "PasswordAuthentication", d.line, path,
+        d, path,
         "set PasswordAuthentication no", citation,
     )]
 
 
 def _check_permit_empty_passwords(index, path, content, options, context):
-    d = first_global(index, "PermitEmptyPasswords")
+    d = applied(index, "PermitEmptyPasswords")
     citation = CITATIONS["SSH-003"]
     if d is None:
-        # Default is no; absent is fine but we still note at INFO under strict.
-        return []
+        return []  # the default is no
     v = value_truthy(d.value)
     if v is True:
         return [_mk(
             "SSH-003", Severity.HIGH,
             "PermitEmptyPasswords is yes",
-            "PermitEmptyPasswords", d.line, path,
+            d, path,
             "set PermitEmptyPasswords no", citation,
         )]
     return []
 
 
 def _check_protocol(index, path, content, options, context):
-    d = first_global(index, "Protocol")
+    d = applied(index, "Protocol")
     citation = CITATIONS["SSH-004"]
     if d is None:
         return []
@@ -354,7 +402,7 @@ def _check_protocol(index, path, content, options, context):
         return [_mk(
             "SSH-004", Severity.HIGH,
             "Protocol declares SSH protocol 1 (" + d.value + ")",
-            "Protocol", d.line, path,
+            d, path,
             "remove '1' and leave only '2'; SSH 1 is cryptographically"
             " broken and no modern sshd honours it",
             citation,
@@ -363,7 +411,7 @@ def _check_protocol(index, path, content, options, context):
 
 
 def _check_x11_forwarding(index, path, content, options, context):
-    d = first_global(index, "X11Forwarding")
+    d = applied(index, "X11Forwarding")
     citation = CITATIONS["SSH-005"]
     if d is None:
         return []
@@ -371,10 +419,10 @@ def _check_x11_forwarding(index, path, content, options, context):
     if v is True:
         return [_mk(
             "SSH-005", Severity.MEDIUM,
-            "X11Forwarding is yes",
-            "X11Forwarding", d.line, path,
+            "X11Forwarding is yes" + _still_open(index, "10.0"),
+            d, path,
             "set X11Forwarding no unless the host explicitly exports X;"
-            " a compromised client can hijack keystrokes through the"
+            " others on the server can read keystrokes from the"
             " forwarded display",
             citation,
         )]
@@ -382,13 +430,13 @@ def _check_x11_forwarding(index, path, content, options, context):
 
 
 def _check_max_auth_tries(index, path, content, options, context):
-    d = first_global(index, "MaxAuthTries")
+    d = applied(index, "MaxAuthTries")
     citation = CITATIONS["SSH-006"]
     if d is None:
         return [_mk(
             "SSH-006", Severity.MEDIUM,
             "MaxAuthTries is not set; the OpenSSH default is 6",
-            "MaxAuthTries", 0, path,
+            "MaxAuthTries", path,
             "set MaxAuthTries to 4 or less", citation,
         )]
     try:
@@ -397,14 +445,14 @@ def _check_max_auth_tries(index, path, content, options, context):
         return [_mk(
             "SSH-006", Severity.MEDIUM,
             "MaxAuthTries value is not an integer: " + d.value,
-            "MaxAuthTries", d.line, path,
+            d, path,
             "set MaxAuthTries to 4 or less", citation,
         )]
     if n > 4:
         return [_mk(
             "SSH-006", Severity.MEDIUM,
             "MaxAuthTries is " + str(n) + " (threshold 4)",
-            "MaxAuthTries", d.line, path,
+            d, path,
             "lower MaxAuthTries to 4 or less to shrink the brute-force"
             " surface per TCP connection",
             citation,
@@ -413,13 +461,13 @@ def _check_max_auth_tries(index, path, content, options, context):
 
 
 def _check_login_grace_time(index, path, content, options, context):
-    d = first_global(index, "LoginGraceTime")
+    d = applied(index, "LoginGraceTime")
     citation = CITATIONS["SSH-007"]
     if d is None:
         return [_mk(
             "SSH-007", Severity.MEDIUM,
             "LoginGraceTime is not set; the OpenSSH default is 120s",
-            "LoginGraceTime", 0, path,
+            "LoginGraceTime", path,
             "set LoginGraceTime 60 or lower", citation,
         )]
     seconds = _parse_time_spec(d.value)
@@ -427,7 +475,7 @@ def _check_login_grace_time(index, path, content, options, context):
         return [_mk(
             "SSH-007", Severity.MEDIUM,
             "LoginGraceTime value is not a parseable duration: " + d.value,
-            "LoginGraceTime", d.line, path,
+            d, path,
             "set LoginGraceTime 60", citation,
         )]
     if seconds == 0:
@@ -435,14 +483,14 @@ def _check_login_grace_time(index, path, content, options, context):
             "SSH-007", Severity.HIGH,
             "LoginGraceTime is 0 (unlimited); unauthenticated connections"
             " can hold file descriptors indefinitely",
-            "LoginGraceTime", d.line, path,
+            d, path,
             "set LoginGraceTime 60", citation,
         )]
     if seconds > 60:
         return [_mk(
             "SSH-007", Severity.MEDIUM,
             "LoginGraceTime is " + str(seconds) + "s (threshold 60s)",
-            "LoginGraceTime", d.line, path,
+            d, path,
             "lower LoginGraceTime to 60 or less", citation,
         )]
     return []
@@ -461,16 +509,16 @@ def _check_client_alive(index, path, content, options, context):
     ``cmax > 3`` branch.
     """
     citation = CITATIONS["SSH-008"]
-    interval = first_global(index, "ClientAliveInterval")
-    count = first_global(index, "ClientAliveCountMax")
+    interval = applied(index, "ClientAliveInterval")
+    count = applied(index, "ClientAliveCountMax")
     out: List[Finding] = []
     interval_seconds: Optional[int] = None
     if interval is None:
         out.append(_mk(
             "SSH-008", Severity.MEDIUM,
-            "ClientAliveInterval is not set; idle sessions can persist"
-            " indefinitely",
-            "ClientAliveInterval", 0, path,
+            "ClientAliveInterval is not set; sshd keeps the session of a"
+            " client that no longer answers",
+            "ClientAliveInterval", path,
             "set ClientAliveInterval 300 (5 minutes)", citation,
         ))
     else:
@@ -484,15 +532,15 @@ def _check_client_alive(index, path, content, options, context):
                 "SSH-008", Severity.MEDIUM,
                 "ClientAliveInterval value is not a parseable duration: "
                 + interval.value,
-                "ClientAliveInterval", interval.line, path,
+                interval, path,
                 "set ClientAliveInterval 300 (5 minutes)", citation,
             ))
         elif interval_seconds == 0:
             out.append(_mk(
                 "SSH-008", Severity.MEDIUM,
-                "ClientAliveInterval is 0; idle sessions can persist"
-                " indefinitely",
-                "ClientAliveInterval", interval.line, path,
+                "ClientAliveInterval is 0; sshd keeps the session of a"
+                " client that no longer answers",
+                interval, path,
                 "set ClientAliveInterval 300 (5 minutes)", citation,
             ))
     if count is not None:
@@ -507,7 +555,7 @@ def _check_client_alive(index, path, content, options, context):
                 "SSH-008", Severity.MEDIUM,
                 "ClientAliveCountMax value is not an integer: "
                 + count.value,
-                "ClientAliveCountMax", count.line, path,
+                count, path,
                 "set ClientAliveCountMax to 3 or less (and greater than 0)",
                 citation,
             ))
@@ -520,25 +568,25 @@ def _check_client_alive(index, path, content, options, context):
                 "SSH-008", Severity.MEDIUM,
                 "ClientAliveCountMax is 0; sshd_config(5) documents this"
                 " as disabling connection termination entirely, so"
-                " ClientAliveInterval has no effect and idle sessions"
-                " can persist indefinitely",
-                "ClientAliveCountMax", count.line, path,
+                " ClientAliveInterval has no effect and sshd keeps the"
+                " session of a client that no longer answers",
+                count, path,
                 "set ClientAliveCountMax to a positive value no greater"
-                " than 3 (CIS 5.1.7 recommends 3)",
+                " than 3, the OpenSSH default",
                 citation,
             ))
         elif cmax > 3:
             out.append(_mk(
                 "SSH-008", Severity.MEDIUM,
                 "ClientAliveCountMax is " + str(cmax) + " (threshold 3)",
-                "ClientAliveCountMax", count.line, path,
+                count, path,
                 "lower ClientAliveCountMax to 3 or less", citation,
             ))
     return out
 
 
 def _check_hostbased(index, path, content, options, context):
-    d = first_global(index, "HostbasedAuthentication")
+    d = applied(index, "HostbasedAuthentication")
     citation = CITATIONS["SSH-009"]
     if d is None:
         return []
@@ -546,7 +594,7 @@ def _check_hostbased(index, path, content, options, context):
         return [_mk(
             "SSH-009", Severity.HIGH,
             "HostbasedAuthentication is yes",
-            "HostbasedAuthentication", d.line, path,
+            d, path,
             "set HostbasedAuthentication no; host-based trust transfers"
             " authentication to the client host and is a lateral-movement"
             " enabler",
@@ -556,13 +604,14 @@ def _check_hostbased(index, path, content, options, context):
 
 
 def _check_ignore_rhosts(index, path, content, options, context):
-    d = first_global(index, "IgnoreRhosts")
+    d = applied(index, "IgnoreRhosts")
     citation = CITATIONS["SSH-010"]
     if d is None:
         return [_mk(
             "SSH-010", Severity.MEDIUM,
-            "IgnoreRhosts is not set; the posture is unspecified",
-            "IgnoreRhosts", 0, path,
+            "IgnoreRhosts is not set; the OpenSSH default is yes, but the"
+            " saved file does not pin it",
+            "IgnoreRhosts", path,
             "set IgnoreRhosts yes", citation,
         )]
     v = value_truthy(d.value)
@@ -570,7 +619,14 @@ def _check_ignore_rhosts(index, path, content, options, context):
         return [_mk(
             "SSH-010", Severity.MEDIUM,
             "IgnoreRhosts is no; .rhosts and .shosts files are honoured",
-            "IgnoreRhosts", d.line, path,
+            d, path,
+            "set IgnoreRhosts yes", citation,
+        )]
+    if d.value.strip().lower() == "shosts-only":
+        return [_mk(
+            "SSH-010", Severity.MEDIUM,
+            "IgnoreRhosts is shosts-only; .shosts files are honoured",
+            d, path,
             "set IgnoreRhosts yes", citation,
         )]
     return []
@@ -593,6 +649,14 @@ def _check_ciphers(index, path, content, options, context):
 
 
 def _check_macs(index, path, content, options, context):
+    if applied(index, "MACs") is None:
+        return [_mk(
+            "SSH-012", Severity.INFO,
+            "MACs is not set; the OpenSSH default list holds codes with"
+            " SHA-1 and with a 64-bit tag",
+            "MACs", path,
+            "set MACs to the Mozilla modern MAC set", CITATIONS["SSH-012"],
+        )]
     return _check_algorithms(
         index, path,
         keyword="MACs",
@@ -619,7 +683,8 @@ def _check_kex(index, path, content, options, context):
         weak_prefixes=WEAK_KEX_PREFIXES,
         hint=(
             "use only key-exchange methods accepted by this tool:"
-            " mlkem768x25519-sha256, sntrup761x25519-sha512,"
+            " mlkem768x25519-sha256, mlkem768nistp256-sha256,"
+            " mlkem1024nistp384-sha384, sntrup761x25519-sha512,"
             " sntrup761x25519-sha512@openssh.com, curve25519-sha256,"
             " curve25519-sha256@libssh.org, ecdh-sha2-nistp256,"
             " ecdh-sha2-nistp384, ecdh-sha2-nistp521,"
@@ -649,7 +714,7 @@ def _check_algorithms(
     of the three the rest of the list is not visible in the file, which
     is noted at INFO.
     """
-    d = first_global(index, keyword)
+    d = applied(index, keyword)
     if d is None:
         return []
     citation = CITATIONS[rule_id]
@@ -665,14 +730,14 @@ def _check_algorithms(
         out.append(_mk(
             rule_id, Severity.HIGH,
             keyword + " enables weak algorithm(s): " + ", ".join(bad),
-            keyword, d.line, path, hint, citation,
+            d, path, hint, citation,
         ))
     if unknown:
         out.append(_mk(
             rule_id, Severity.MEDIUM,
             keyword + " names algorithm(s) that this tool lists neither"
             " as accepted nor as weak: " + ", ".join(unknown),
-            keyword, d.line, path, hint, citation,
+            d, path, hint, citation,
         ))
     if prefix:
         out.append(_mk(
@@ -680,7 +745,7 @@ def _check_algorithms(
             keyword + " uses a prefix modifier (" + prefix
             + "); the rest of the list depends on the OpenSSH version"
             " and is not pinned in this file",
-            keyword, d.line, path,
+            d, path,
             "pin the full algorithm list explicitly to make the"
             " posture visible in the file",
             citation,
@@ -689,7 +754,7 @@ def _check_algorithms(
 
 
 def _check_log_level(index, path, content, options, context):
-    d = first_global(index, "LogLevel")
+    d = applied(index, "LogLevel")
     citation = CITATIONS["SSH-014"]
     if d is None:
         return []
@@ -700,7 +765,7 @@ def _check_log_level(index, path, content, options, context):
             "SSH-014", Severity.INFO,
             "LogLevel is " + v + "; authentication events may not be"
             " recorded",
-            "LogLevel", d.line, path,
+            d, path,
             "set LogLevel INFO (or VERBOSE if key-fingerprint logging is"
             " a documented requirement)",
             citation,
@@ -709,16 +774,21 @@ def _check_log_level(index, path, content, options, context):
 
 
 def _check_use_pam(index, path, content, options, context):
-    d = first_global(index, "UsePAM")
+    d = applied(index, "UsePAM")
     citation = CITATIONS["SSH-015"]
     if d is None:
-        return []
+        return [_mk(
+            "SSH-015", Severity.INFO,
+            "UsePAM is not set; the OpenSSH default is no",
+            "UsePAM", path,
+            "set UsePAM yes if the system has PAM", citation,
+        )]
     if value_truthy(d.value) is False:
         return [_mk(
             "SSH-015", Severity.MEDIUM,
             "UsePAM is no; PAM-mediated controls (account lockout,"
             " session recording) are bypassed",
-            "UsePAM", d.line, path,
+            d, path,
             "set UsePAM yes unless there is a documented reason to"
             " bypass PAM",
             citation,
@@ -727,51 +797,437 @@ def _check_use_pam(index, path, content, options, context):
 
 
 # sshd adds a second line of these keywords to a list instead of
-# ignoring it. Include and Match are not settings.
+# ignoring it. In PerSourcePenalties every penalty is a setting of its
+# own, and in RekeyLimit the size and the time are. Include and Match are
+# not settings.
 _REPEATABLE = {
     "port", "listenaddress", "hostkey", "hostcertificate", "acceptenv",
     "allowusers", "denyusers", "allowgroups", "denygroups",
-    "include", "match",
+    "persourcepenalties", "rekeylimit", "include", "match",
+}
+
+# sshd applies the first value of a setting. For these it applied the last
+# one, up to and including the version of OpenSSH that stands here.
+_LAST_LINE_UNTIL = {
+    "fingerprinthash": "10.6",
+    "ipqos": "10.2",
+    "maxstartups": "10.0",
+    "persourcemaxstartups": "9.4",
+    "persourcenetblocksize": "10.0",
+    "streamlocalbindmask": "10.5",
+}
+
+# "sshd -T" prints the settings in force. These are some of those that it
+# always prints and that hardly any configuration file sets all at once.
+_EFFECTIVE = {
+    "addressfamily", "authorizedkeysfile", "chrootdirectory", "ciphers",
+    "clientalivecountmax", "clientaliveinterval", "forcecommand",
+    "ignorerhosts", "ipqos", "kexalgorithms", "logingracetime", "macs",
+    "maxauthtries", "maxsessions", "maxstartups", "permitrootlogin",
+    "permittunnel", "port", "rekeylimit", "streamlocalbindmask",
+    "strictmodes", "versionaddendum", "x11displayoffset",
 }
 
 
-def _check_repeated_keyword(index, path, content, options, context):
-    """Report every global line that sshd ignores because an earlier
-    line already set the keyword.
+def is_effective_output(directives: List[Directive], content: str) -> bool:
+    """True for the saved output of ``sshd -T`` or ``sshd -G``. It has no
+    comment, no Include and no Match, and every line of it counts.
     """
-    directives = sorted(
-        (d for ds in index.values() for d in ds if not d.in_match),
-        key=lambda d: d.line,
-    )
-    applied: Dict[Tuple[str, ...], Directive] = {}
+    names = {d.keyword.lower() for d in directives}
+    return (names >= _EFFECTIVE and not names & {"include", "match"}
+            and not any(line.lstrip().startswith("#")
+                        for line in content.split("\n")))
+
+
+def _check_repeated_keyword(index, path, content, options, context):
+    """Report every line that sshd ignores because an earlier line
+    already set the keyword.
+
+    A Match block that every connection satisfies overrides the global
+    section, so for the settings that sshd accepts there the two are
+    counted apart.
+    """
+    directives = context.get("directives")
+    if directives is None:
+        directives = sorted(
+            (d for ds in index.values() for d in ds), key=lambda d: d.line)
+    if is_effective_output(directives, content):
+        return []
+    counted: Dict[Tuple[str, ...], Directive] = {}
+    weights: Dict[Tuple[str, Tuple[str, ...]], Tuple[int, int]] = {}
+
+    def weight(chosen: Directive) -> Tuple[int, int]:
+        """How many findings the configuration has with this line."""
+        key = (chosen.keyword, chosen.args)
+        if key not in weights:
+            trial = dict(index)
+            trial[chosen.keyword] = [
+                replace(chosen, reach=GLOBAL, block=None)]
+            found = [
+                f.severity for rule in REGISTRY if rule.id != "SSH-016"
+                for f in rule.check(trial, path, "", options, {})]
+            weights[key] = (
+                found.count(Severity.HIGH), found.count(Severity.MEDIUM))
+        return weights[key]
+
     out: List[Finding] = []
     for d in directives:
-        key: Tuple[str, ...] = (d.keyword.lower(),)
-        if key[0] in _REPEATABLE:
+        name = d.keyword.lower()
+        if d.reach == SOME or name in _REPEATABLE:
             continue
-        if key[0] == "subsystem":
+        section = GLOBAL
+        if d.reach != GLOBAL and name in MATCH_KEYWORDS:
+            section = EVERYONE
+        elif d.reach == EVERYONE:
+            continue  # sshd refuses this keyword there
+        key: Tuple[str, ...] = (section, name)
+        if name == "subsystem":
             # Each subsystem name is a setting of its own.
             key += d.args[:1]
-        first = applied.setdefault(key, d)
-        if first is d:
-            continue
-        same = d.args == first.args
+        first = counted.setdefault(key, d)
+        if (first.path, first.line) == (d.path, d.line):
+            continue  # the line itself, or its file is included twice
+        same = _same_value(d.args, first.args)
+        if same and d.spelled.lower() != first.spelled.lower():
+            continue  # the old name and the new one, for servers of any age
+        if name == "unusedconnectiontimeout" and d.value.lower() == "none":
+            continue  # this value counts in every line
+        line = _line(first, d.path)
+        effect = (
+            "sshd applies " + line + " (" + first.value
+            + "); this line has no effect")
+        if name in _LAST_LINE_UNTIL:
+            effect = (
+                "already set in " + line + " (" + first.value
+                + "); up to OpenSSH " + _LAST_LINE_UNTIL[name]
+                + " the last line counts, later the first one")
+        elif name == "subsystem":
+            effect = (
+                "this subsystem is already set in " + line + " ("
+                + first.value + "); before OpenSSH 9.5 sshd refuses to"
+                " start, later this line has no effect")
+        if name == "subsystem":
+            severity = Severity.MEDIUM
+        elif same:
+            severity = Severity.INFO
+        elif d.path != first.path and not (
+                weight(d) != weight(first) if name in _LAST_LINE_UNTIL
+                else weight(d) < weight(first)):
+            # Drop-in files are there to override lines of other files.
+            # It matters only if the ignored line is the stricter one.
+            severity = Severity.INFO
+        else:
+            severity = Severity.MEDIUM
         out.append(_mk(
-            "SSH-016", Severity.INFO if same else Severity.MEDIUM,
-            "sshd applies line " + str(first.line) + " (" + first.value
-            + "); this line has no effect",
-            d.keyword, d.line, path,
-            "remove this line" if same else
-            "keep one line per keyword: remove this line, or change line "
-            + str(first.line) + " if this value is the intended one",
+            "SSH-016", severity,
+            effect,
+            d, path,
+            "remove this line" if d.args == first.args else
+            "keep one line per keyword: remove this line, or change "
+            + line + " if this value is the intended one",
             CITATIONS["SSH-016"],
         ))
     return out
 
 
+def _same_value(a: Tuple[str, ...], b: Tuple[str, ...]) -> bool:
+    """sshd does not care about upper and lower case in words like yes."""
+    words = ("yes", "no", "none", "any")
+    return a == b or (
+        [x.lower() for x in a] == [x.lower() for x in b]
+        and all(x.lower() in words for x in a))
+
+
+def _check_pam_passwords(index, path, content, options, context):
+    """Passwords are switched off for the method "password", but PAM asks
+    for the same password through the keyboard-interactive method.
+    """
+    pam = applied(index, "UsePAM")
+    if pam is not None and value_truthy(pam.value) is not True:
+        return []
+    password = applied(index, "PasswordAuthentication")
+    if password is None or value_truthy(password.value) is not False:
+        return []  # SSH-002 reports that
+    if not _sufficient(index, "keyboard-interactive"):
+        return []
+    d = applied(index, "KbdInteractiveAuthentication")
+    if d is not None and value_truthy(d.value) is False:
+        return []
+    message = "KbdInteractiveAuthentication is " + (
+        "not set and the OpenSSH default is yes" if d is None else d.value)
+    if pam is None:
+        message += (
+            "; if UsePAM is yes by default, as on FreeBSD, the"
+            " keyboard-interactive method accepts passwords, although"
+            " PasswordAuthentication is no")
+    else:
+        message += (
+            "; with UsePAM yes the keyboard-interactive method accepts the"
+            " same passwords, although PasswordAuthentication is no")
+    hint = (
+        "set KbdInteractiveAuthentication no (before OpenSSH 8.7:"
+        " ChallengeResponseAuthentication no)")
+    methods = applied(index, "AuthenticationMethods")
+    if methods is not None and "keyboard" in methods.value.lower():
+        # sshd does not start if a listed method is switched off.
+        hint += (
+            " and take keyboard-interactive out of AuthenticationMethods in "
+            + _line(methods, path))
+    hint += (
+        "; if PAM asks for a second factor, set AuthenticationMethods"
+        " publickey,keyboard-interactive instead")
+    return [_mk(
+        "SSH-017", Severity.INFO if pam is None else Severity.HIGH, message,
+        d or "KbdInteractiveAuthentication", path, hint,
+        CITATIONS["SSH-017"],
+    )]
+
+
+def _sufficient(index, method: str) -> bool:
+    """True if this method alone can complete a login, as far as
+    AuthenticationMethods is concerned.
+    """
+    d = applied(index, "AuthenticationMethods")
+    if d is None or not d.args:
+        return True
+    for alternative in d.args:
+        methods = {
+            m.split(":")[0].strip().lower() for m in alternative.split(",")}
+        if methods in ({"any"}, {method}):
+            return True
+    return False
+
+
+def _check_user_environment(index, path, content, options, context):
+    d = applied(index, "PermitUserEnvironment")
+    if d is None or value_truthy(d.value) is False:
+        return []
+    names = "environment variables of their session, such as LD_PRELOAD"
+    if value_truthy(d.value) is not True:
+        patterns = d.value.split(",")
+        names = "these environment variables of their session"
+        if any(_name_match("LD_PRELOAD", p) for p in patterns) and not any(
+                _name_match("LD_PRELOAD", p[1:]) for p in patterns
+                if p.startswith("!")):
+            names += ", also LD_PRELOAD"
+    return [_mk(
+        "SSH-018", Severity.MEDIUM,
+        "PermitUserEnvironment is " + d.value + "; users can set " + names,
+        d, path,
+        "set PermitUserEnvironment no", CITATIONS["SSH-018"],
+    )]
+
+
+def _forwarding_disabled(index) -> bool:
+    d = applied(index, "DisableForwarding")
+    return d is not None and value_truthy(d.value) is True
+
+
+def _still_open(index, version: str) -> str:
+    """Older versions do not obey DisableForwarding everywhere."""
+    if not _forwarding_disabled(index):
+        return ""
+    return "; DisableForwarding stops it only since OpenSSH " + version
+
+
+def _check_tcp_forwarding(index, path, content, options, context):
+    if _forwarding_disabled(index):
+        return []
+    d = applied(index, "AllowTcpForwarding")
+    if d is None:
+        return [_mk(
+            "SSH-019", Severity.INFO,
+            "AllowTcpForwarding is not set; the OpenSSH default is yes",
+            "AllowTcpForwarding", path,
+            "set DisableForwarding yes, or AllowTcpForwarding no",
+            CITATIONS["SSH-019"],
+        )]
+    if value_truthy(d.value) is False:
+        return []
+    effect = "a login can reach other hosts through this server"
+    if d.value.strip().lower() == "remote":
+        effect = "a login can open ports on this server that lead to its side"
+    return [_mk(
+        "SSH-019", Severity.MEDIUM,
+        "AllowTcpForwarding is " + d.value + "; " + effect,
+        d, path,
+        "set DisableForwarding yes, or AllowTcpForwarding no, unless"
+        " forwarding is a documented requirement",
+        CITATIONS["SSH-019"],
+    )]
+
+
+def _check_gateway_ports(index, path, content, options, context):
+    if _forwarding_disabled(index):
+        return []
+    tcp = applied(index, "AllowTcpForwarding")
+    if tcp is not None and tcp.value.strip().lower() in ("no", "local"):
+        return []  # there are no remote forwardings that could be opened
+    d = applied(index, "GatewayPorts")
+    if d is None or value_truthy(d.value) is False:
+        return []
+    return [_mk(
+        "SSH-020", Severity.MEDIUM,
+        "GatewayPorts is " + d.value + "; other hosts can connect to ports"
+        " that a client forwards",
+        d, path,
+        "set GatewayPorts no", CITATIONS["SSH-020"],
+    )]
+
+
+def _check_permit_tunnel(index, path, content, options, context):
+    d = applied(index, "PermitTunnel")
+    if d is None or value_truthy(d.value) is False:
+        return []
+    return [_mk(
+        "SSH-021", Severity.MEDIUM,
+        "PermitTunnel is " + d.value + "; a login can connect networks"
+        " through a tun device" + _still_open(index, "10.4"),
+        d, path,
+        "set PermitTunnel no", CITATIONS["SSH-021"],
+    )]
+
+
+def _check_max_startups(index, path, content, options, context):
+    """CIS asks for 10:30:60 or stricter. Up to OpenSSH 10.0 the last
+    line counts, later the first one, so both are judged.
+    """
+    citation = CITATIONS["SSH-022"]
+    hint = "set MaxStartups 10:30:60"
+    lines = [
+        d for d in index.get("MaxStartups", []) if d.reach in (GLOBAL, ALL)]
+    if not lines:
+        return [_mk(
+            "SSH-022", Severity.MEDIUM,
+            "MaxStartups is not set; the OpenSSH default is 10:30:100",
+            "MaxStartups", path, hint, citation,
+        )]
+    return [
+        _mk("SSH-022", Severity.MEDIUM, problem, d, path, hint, citation)
+        for d in dict.fromkeys((lines[0], lines[-1]))
+        for problem in _startups_problem(d.value.strip())
+    ]
+
+
+def _startups_problem(value: str) -> List[str]:
+    """start:rate:full, or a single number for start and full."""
+    parts = value.split(":")
+    if (len(parts) not in (1, 3)
+            or not all(re.fullmatch("[0-9]{1,9}", p) for p in parts)):
+        return ["MaxStartups has an unrecognised value: " + value]
+    numbers = [int(p) for p in parts]
+    too_high = []
+    if numbers[0] > 10:
+        too_high.append("start is " + str(numbers[0]) + " (threshold 10)")
+    if numbers[-1] > 60:
+        too_high.append("full is " + str(numbers[-1]) + " (threshold 60)")
+    if len(numbers) == 3 and numbers[1] < 30:
+        too_high.append(
+            "rate is " + str(numbers[1]) + " (at least 30 is expected)")
+    if not too_high:
+        return []
+    return ["MaxStartups is " + value + ": " + ", ".join(too_high)]
+
+
+def _check_max_sessions(index, path, content, options, context):
+    d = applied(index, "MaxSessions")
+    if d is None:
+        return []
+    value = d.value.strip()
+    if re.fullmatch("[0-9]{1,9}", value) and int(value) <= 10:
+        return []
+    return [_mk(
+        "SSH-023", Severity.INFO,
+        "MaxSessions is " + d.value + " (threshold 10)",
+        d, path,
+        "set MaxSessions to 10 or less", CITATIONS["SSH-023"],
+    )]
+
+
+def _check_access_lists(index, path, content, options, context):
+    names = ("AllowUsers", "AllowGroups", "DenyUsers", "DenyGroups")
+    if any(_collected(index, name) for name in names[2:]):
+        return []
+    # A list with * lets everyone in, whatever else it names.
+    allowed = [_collected(index, name) for name in names[:2]]
+    if any(names_ and "*" not in names_ for names_ in allowed):
+        return []
+    return [_mk(
+        "SSH-024", Severity.INFO,
+        "none of " + ", ".join(names) + " keeps anyone out; every account"
+        " may log in",
+        "AllowGroups", path,
+        "name the accounts or groups that may log in, for example with"
+        " AllowGroups",
+        CITATIONS["SSH-024"],
+    )]
+
+
+def _collected(index, keyword: str) -> List[str]:
+    """All arguments of a setting that adds up. The list in a Match block
+    for everyone replaces the global one.
+    """
+    found = index.get(keyword, [])
+    in_blocks = [a for d in found if d.reach in (ALL, EVERYONE) for a in d.args]
+    return in_blocks or [
+        a for d in found if d.reach == GLOBAL for a in d.args]
+
+
+_KEY_LISTS = (
+    "HostKeyAlgorithms", "PubkeyAcceptedAlgorithms",
+    "HostbasedAcceptedAlgorithms", "CASignatureAlgorithms",
+)
+
+
+def _check_old_key_types(index, path, content, options, context):
+    """These four lists may name key types with the wildcards * and ?."""
+    out: List[Finding] = []
+    for keyword in _KEY_LISTS:
+        d = applied(index, keyword)
+        if d is None or d.value.strip().startswith("-"):
+            continue
+        weak = [
+            name for name in split_csv_or_space(d.value.strip().lstrip("+^"))
+            if any(_name_match(w, name) for w in WEAK_KEY_TYPES)
+        ]
+        if weak:
+            out.append(_mk(
+                "SSH-025", Severity.HIGH,
+                keyword + " accepts old key type(s): " + ", ".join(weak),
+                d, path,
+                "name rsa-sha2-512,rsa-sha2-256 in place of ssh-rsa"
+                " (signatures with SHA-1), which keeps RSA keys working,"
+                " and leave ssh-dss (DSA) out; if the line only adds old"
+                " types after + or ^, delete it",
+                CITATIONS["SSH-025"],
+            ))
+    return out
+
+
+def _check_strict_modes(index, path, content, options, context):
+    d = applied(index, "StrictModes")
+    if d is None or value_truthy(d.value) is not False:
+        return []
+    return [_mk(
+        "SSH-026", Severity.MEDIUM,
+        "StrictModes is no; sshd accepts key files that other users can"
+        " change",
+        d, path,
+        "set StrictModes yes", CITATIONS["SSH-026"],
+    )]
+
+
 # ---------------------------------------------------------------------------
 # Small helpers used above.
 # ---------------------------------------------------------------------------
+
+def _name_match(name: str, pattern: str) -> bool:
+    """Match a name against a pattern of ssh_config(5), PATTERNS."""
+    return wildcard_match(name, [
+        None if ch == "*" else (lambda c: True) if ch == "?" else ch.__eq__
+        for ch in pattern
+    ])
+
 
 def _parse_time_spec(value: str) -> Optional[int]:
     """Parse an sshd_config time duration into seconds.
@@ -788,9 +1244,9 @@ def _parse_time_spec(value: str) -> Optional[int]:
     saw_any = False
     while i < len(value):
         j = i
-        while j < len(value) and value[j].isdigit():
+        while j < len(value) and value[j] in "0123456789":
             j += 1
-        if j == i:
+        if j == i or j - i > 10:
             return None
         n = int(value[i:j])
         unit = ""
@@ -865,8 +1321,9 @@ REGISTRY: List[Rule] = [
         severity=Severity.MEDIUM,
         title="X11Forwarding is yes",
         description=(
-            "A compromised client can hijack keystrokes and screen"
-            " content through the forwarded display."
+            "Whoever gets around the file permissions on the server can"
+            " read keystrokes and screen content of the client through"
+            " the forwarded display."
         ),
         citation=CITATIONS["SSH-005"],
         check=_check_x11_forwarding,
@@ -896,13 +1353,13 @@ REGISTRY: List[Rule] = [
     Rule(
         id="SSH-008",
         severity=Severity.MEDIUM,
-        title="ClientAlive settings leave idle sessions open",
+        title="ClientAlive settings keep dead sessions open",
         description=(
-            "ClientAliveInterval 0 or missing leaves orphaned sessions"
-            " reachable indefinitely; ClientAliveCountMax > 3 enlarges"
-            " the idle-session window; ClientAliveCountMax == 0"
-            " disables connection termination per sshd_config(5)"
-            " regardless of the interval."
+            "With ClientAliveInterval 0 or missing, or with"
+            " ClientAliveCountMax 0, sshd keeps the session of a client"
+            " that no longer answers. The limit of 3 for"
+            " ClientAliveCountMax is the OpenSSH default and this lab's"
+            " policy. A client that answers stays connected in any case."
         ),
         citation=CITATIONS["SSH-008"],
         check=_check_client_alive,
@@ -924,7 +1381,8 @@ REGISTRY: List[Rule] = [
         title="IgnoreRhosts is no (or unspecified)",
         description=(
             "Honouring .rhosts / .shosts widens the trust surface to"
-            " every user's home directory."
+            " every user's home directory. It takes effect together with"
+            " HostbasedAuthentication."
         ),
         citation=CITATIONS["SSH-010"],
         check=_check_ignore_rhosts,
@@ -1002,6 +1460,121 @@ REGISTRY: List[Rule] = [
         citation=CITATIONS["SSH-016"],
         check=_check_repeated_keyword,
     ),
+    Rule(
+        id="SSH-017",
+        severity=Severity.HIGH,
+        title="Passwords are still accepted through PAM",
+        description=(
+            "With UsePAM yes the keyboard-interactive method asks for the"
+            " same passwords as the password method. PasswordAuthentication"
+            " no alone does not switch password logins off."
+        ),
+        citation=CITATIONS["SSH-017"],
+        check=_check_pam_passwords,
+    ),
+    Rule(
+        id="SSH-018",
+        severity=Severity.MEDIUM,
+        title="PermitUserEnvironment is not no",
+        description=(
+            "Users can set environment variables for their session and so"
+            " get around access restrictions."
+        ),
+        citation=CITATIONS["SSH-018"],
+        check=_check_user_environment,
+    ),
+    Rule(
+        id="SSH-019",
+        severity=Severity.MEDIUM,
+        title="TCP forwarding is allowed",
+        description=(
+            "A login can reach other hosts through the server. INFO if"
+            " the setting is missing, because the default is yes. Not"
+            " judged if DisableForwarding is yes."
+        ),
+        citation=CITATIONS["SSH-019"],
+        check=_check_tcp_forwarding,
+    ),
+    Rule(
+        id="SSH-020",
+        severity=Severity.MEDIUM,
+        title="GatewayPorts opens forwarded ports to other hosts",
+        description=(
+            "With yes or clientspecified, remote forwardings listen on"
+            " more than the loopback address. Not judged if"
+            " DisableForwarding is yes or if AllowTcpForwarding is no or"
+            " local."
+        ),
+        citation=CITATIONS["SSH-020"],
+        check=_check_gateway_ports,
+    ),
+    Rule(
+        id="SSH-021",
+        severity=Severity.MEDIUM,
+        title="PermitTunnel allows tun device forwarding",
+        description=(
+            "A login can connect networks through the server. Also judged"
+            " if DisableForwarding is yes, which stops tunnels only since"
+            " OpenSSH 10.4."
+        ),
+        citation=CITATIONS["SSH-021"],
+        check=_check_permit_tunnel,
+    ),
+    Rule(
+        id="SSH-022",
+        severity=Severity.MEDIUM,
+        title="MaxStartups is missing or weaker than 10:30:60",
+        description=(
+            "Many connections that never log in can keep others out. The"
+            " OpenSSH default is 10:30:100."
+        ),
+        citation=CITATIONS["SSH-022"],
+        check=_check_max_startups,
+    ),
+    Rule(
+        id="SSH-023",
+        severity=Severity.INFO,
+        title="MaxSessions exceeds 10",
+        description=(
+            "One connection can open more sessions than CIS recommends."
+        ),
+        citation=CITATIONS["SSH-023"],
+        check=_check_max_sessions,
+    ),
+    Rule(
+        id="SSH-024",
+        severity=Severity.INFO,
+        title="No access list",
+        description=(
+            "None of AllowUsers, AllowGroups, DenyUsers and DenyGroups"
+            " keeps anyone out, so every account may log in."
+        ),
+        citation=CITATIONS["SSH-024"],
+        check=_check_access_lists,
+    ),
+    Rule(
+        id="SSH-025",
+        severity=Severity.HIGH,
+        title="An old key type is accepted",
+        description=(
+            "ssh-rsa stands for signatures with SHA-1, ssh-dss for DSA."
+            " Judged in HostKeyAlgorithms, PubkeyAcceptedAlgorithms,"
+            " HostbasedAcceptedAlgorithms and CASignatureAlgorithms."
+        ),
+        citation=CITATIONS["SSH-025"],
+        check=_check_old_key_types,
+    ),
+    Rule(
+        id="SSH-026",
+        severity=Severity.MEDIUM,
+        title="StrictModes is no",
+        description=(
+            "sshd does not check whether other users can change the files"
+            " that decide who may log in."
+        ),
+        citation=CITATIONS["SSH-026"],
+        check=_check_strict_modes,
+    ),
 ]
 
 
@@ -1018,7 +1591,7 @@ def run_all(
     """
     index = index_by_keyword(directives)
     out: List[Finding] = []
-    context: dict = {}
+    context: dict = {"directives": directives}
     for rule in REGISTRY:
         if not options.rule_enabled(rule.id):
             continue
@@ -1030,7 +1603,7 @@ def run_all(
             out.append(_mk(
                 rule.id, Severity.HIGH,
                 "rule crashed: " + repr(e),
-                "", 0, path,
+                "", path,
                 "this is a sshdcheck bug; please report it with the"
                 " input that triggered it",
                 rule.citation,
@@ -1041,4 +1614,4 @@ def run_all(
     return out
 
 
-__all__ = ["Rule", "Check", "REGISTRY", "run_all"]
+__all__ = ["Rule", "Check", "REGISTRY", "is_effective_output", "run_all"]

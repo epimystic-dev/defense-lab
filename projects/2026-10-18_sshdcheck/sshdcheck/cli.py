@@ -8,10 +8,12 @@ contract documented in defense-lab/docs/CONVENTIONS.md intact.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from typing import Optional, Sequence, TextIO
 
 from . import __version__
+from .include import Saved
 from .report import write_json, write_text
 from .rules import REGISTRY
 from .scanner import scan_paths
@@ -36,8 +38,17 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         "--version", action="version", version="sshdcheck " + __version__,
     )
     p.add_argument(
-        "paths", nargs="+",
-        help="sshd_config file(s) or director(y|ies) to scan",
+        "paths", nargs="*",
+        help="sshd_config file(s) or director(y|ies) to scan; Include"
+             " lines are followed inside the folder of the file",
+    )
+    p.add_argument(
+        "--root", metavar="DIR",
+        help=(
+            "a saved copy of the server's whole file system, in which"
+            " Include lines and links are followed; on the server itself:"
+            " /. Without a path, its etc/ssh/sshd_config is scanned"
+        ),
     )
     p.add_argument(
         "--json", action="store_true",
@@ -65,11 +76,48 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         help="run only the given rule (repeatable)",
     )
     args = p.parse_args(list(argv))
+    if args.root is not None:
+        if not os.path.isdir(args.root):
+            p.error("--root is not a folder: " + args.root)
+        for path in args.paths:
+            if not _is_inside(path, args.root):
+                p.error("not inside the folder of --root: " + path)
+        if not args.paths:
+            args.paths = [_main_file(args.root)]
+    elif not args.paths:
+        p.error("the following arguments are required: paths")
     known = {rule.id for rule in REGISTRY}
     for rule_id in args.disable + args.only:
         if rule_id not in known:
             p.error("unknown rule id: " + rule_id)
     return args
+
+
+def _main_file(root: str) -> str:
+    """Some systems keep it in /usr/etc and read that one only if there
+    is none in /etc.
+    """
+    path = os.path.join(root, "etc", "ssh", "sshd_config")
+    other = os.path.join(root, "usr", "etc", "ssh", "sshd_config")
+    try:
+        Saved(root).resolve(path)
+    except FileNotFoundError:
+        if os.path.lexists(other):
+            return other
+    except OSError:
+        pass  # it is a link to a file that was not saved
+    return path
+
+
+def _is_inside(path: str, folder: str) -> bool:
+    for real in (os.path.abspath, os.path.realpath):
+        inner, outer = (os.path.normcase(real(p)) for p in (path, folder))
+        try:
+            if os.path.commonpath([inner, outer]) == outer:
+                return True
+        except ValueError:
+            pass  # on Windows, two different drives
+    return False
 
 
 def _main(
@@ -85,13 +133,14 @@ def _main(
         include_info=args.include_info,
         disabled=tuple(args.disable),
         only=tuple(args.only),
+        root=args.root,
     )
     result = scan_paths(args.paths, options)
     if args.json:
         write_json(result, stdout)
     else:
         write_text(result, stdout)
-    return exit_code(result.verdict, options)
+    return exit_code(result.verdict, options, result.settled)
 
 
 def main(

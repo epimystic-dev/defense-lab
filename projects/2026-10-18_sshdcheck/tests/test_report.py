@@ -7,7 +7,9 @@ import json
 import unittest
 
 from sshdcheck.report import write_json, write_text
-from sshdcheck.types import Finding, ScanResult, Severity, Verdict
+from sshdcheck.types import (
+    Finding, MatchBlock, NotFollowed, ScanResult, Severity, Verdict,
+)
 
 
 def _result(*findings: Finding) -> ScanResult:
@@ -77,6 +79,52 @@ class WriteTextTests(unittest.TestCase):
         write_text(_result(f), buf)
         # Encode under cp1252 (lossless given the <U+...> escape).
         buf.getvalue().encode("cp1252")
+
+
+class NotesTests(unittest.TestCase):
+    """The lines about what was not judged."""
+
+    def _full(self):
+        odd = "a" + chr(0x202E) + "\t" + chr(0x7F) + "b"
+        r = _result()
+        r.unmatched_folders = [odd]
+        r.includes_not_followed = [NotFollowed(odd, 3, odd, odd)]
+        r.match_blocks_not_judged = [MatchBlock(odd, 4, odd)]
+        r.files_not_loaded = [odd]
+        r.main_file_not_read = [odd]
+        r.settings_left_open = ["UsePAM"]
+        r.effective_output = [odd]
+        return r
+
+    def test_no_character_is_shown_as_it_is(self):
+        buf = io.StringIO()
+        write_text(self._full(), buf)
+        lines = buf.getvalue().split("\n")
+        self.assertEqual(len(lines), 8)
+        self.assertEqual(lines.pop(), "")
+        for line in lines:
+            self.assertTrue(line.isascii() and line.isprintable(), line)
+        for line in lines[:-1]:
+            self.assertIn("a<U+202E><U+0009><U+007F>b", line)
+        self.assertTrue(lines[-1].endswith(
+            " includes-not-followed=1 match-blocks-not-judged=1"))
+
+    def test_the_keys_of_the_json_report(self):
+        buf = io.StringIO()
+        write_json(self._full(), buf)
+        report = json.loads(buf.getvalue())
+        self.assertEqual(sorted(report), sorted((
+            "verdict", "files_scanned", "directives_scanned", "findings",
+            "error", "files", "includes_not_followed",
+            "match_blocks_not_judged", "files_not_loaded",
+            "main_file_not_read", "settings_left_open", "unmatched_folders",
+            "effective_output")))
+        self.assertEqual(
+            sorted(report["includes_not_followed"][0]),
+            ["line", "path", "pattern", "reason"])
+        self.assertEqual(
+            sorted(report["match_blocks_not_judged"][0]),
+            ["criteria", "line", "path"])
 
 
 class WriteJsonTests(unittest.TestCase):

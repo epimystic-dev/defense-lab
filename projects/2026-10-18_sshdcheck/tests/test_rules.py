@@ -292,6 +292,11 @@ class Ssh010Tests(unittest.TestCase):
         self.assertNotIn(
             "SSH-010", rule_ids(scan_string("IgnoreRhosts yes\n")))
 
+    def test_shosts_only_fires(self):
+        self.assertEqual(
+            _severities("SSH-010", "IgnoreRhosts shosts-only\n"),
+            [Severity.MEDIUM])
+
 
 class Ssh011Tests(unittest.TestCase):
     def test_cbc_cipher_fires_high(self):
@@ -358,6 +363,10 @@ class Ssh012Tests(unittest.TestCase):
                 self.assertEqual(
                     _severities("SSH-012", "MACs " + name + "\n"),
                     [Severity.HIGH])
+
+    def test_a_missing_line_is_info(self):
+        # The default list holds umac-64 and hmac-sha1.
+        self.assertEqual(_severities("SSH-012", ""), [Severity.INFO])
 
     def test_unknown_mac_is_medium(self):
         self.assertEqual(
@@ -463,6 +472,9 @@ class Ssh015Tests(unittest.TestCase):
     def test_use_pam_yes_is_clean(self):
         self.assertNotIn("SSH-015", rule_ids(scan_string("UsePAM yes\n")))
 
+    def test_a_missing_line_is_info(self):
+        self.assertEqual(_severities("SSH-015", ""), [Severity.INFO])
+
 
 class RegistryIntegrityTests(unittest.TestCase):
     def test_rule_ids_are_unique(self):
@@ -479,6 +491,8 @@ class RegistryIntegrityTests(unittest.TestCase):
     def test_cis_numbers_are_unique_and_name_their_edition(self):
         edition = "CIS Ubuntu Linux 24.04 LTS Benchmark v1.0.0, "
         seen = {}
+        # One recommendation covers every kind of forwarding.
+        forwarding = {"SSH-005", "SSH-019", "SSH-020", "SSH-021"}
         for r in REGISTRY:
             for part in r.citation.split("; "):
                 if not part.startswith("CIS"):
@@ -486,9 +500,13 @@ class RegistryIntegrityTests(unittest.TestCase):
                 self.assertTrue(part.startswith(edition), r.id)
                 number = re.match(r"5\.1\.\d+ ", part[len(edition):])
                 self.assertIsNotNone(number, r.id)
+                if r.id in forwarding:
+                    self.assertEqual(number.group(), "5.1.8 ")
+                    continue
                 self.assertNotIn(number.group(), seen, r.id)
                 seen[number.group()] = r.id
-        self.assertEqual(len(seen), 13)
+        self.assertNotIn("5.1.8 ", seen)
+        self.assertEqual(len(seen), 16)
 
     def test_findings_carry_the_citation_of_their_rule(self):
         cited = {r.id: r.citation for r in REGISTRY}
@@ -497,9 +515,14 @@ class RegistryIntegrityTests(unittest.TestCase):
             "PermitEmptyPasswords yes\nProtocol 1\nX11Forwarding yes\n"
             "HostbasedAuthentication yes\nCiphers arcfour\nMACs hmac-md5\n"
             "KexAlgorithms rsa1024-sha1\nLogLevel QUIET\nUsePAM no\n"
-            "UsePAM yes\n"
+            "UsePAM yes\nPermitUserEnvironment yes\nGatewayPorts yes\n"
+            "PermitTunnel yes\nMaxSessions 11\nStrictModes no\n"
+            "HostKeyAlgorithms ssh-rsa\n"
         )
-        findings = scan_string(text, Options(include_info=True))
+        options = Options(include_info=True)
+        findings = list(scan_string(text, options))
+        # SSH-002 and SSH-017 exclude each other.
+        findings += scan_string("UsePAM yes\nPasswordAuthentication no\n", options)
         self.assertEqual({f.rule_id for f in findings}, set(cited))
         for f in findings:
             self.assertEqual(f.citation, cited[f.rule_id])

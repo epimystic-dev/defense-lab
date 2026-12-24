@@ -5,11 +5,18 @@ from __future__ import annotations
 import unittest
 
 from sshdcheck.parse import (
+    ALL,
+    EVERYONE,
+    GLOBAL,
+    MATCH_KEYWORDS,
+    SOME,
+    applied,
     canonical_keyword,
     effective_global,
     first_global,
     index_by_keyword,
     parse_text,
+    reach_of,
     split_csv_or_space,
     tokenize_line,
     value_truthy,
@@ -23,8 +30,35 @@ class CanonicalKeywordTests(unittest.TestCase):
         self.assertEqual(canonical_keyword("macs"), "MACs")
         self.assertEqual(canonical_keyword("kexalgorithms"), "KexAlgorithms")
 
+    def test_every_keyword_is_known_in_lower_case(self):
+        # "sshd -T" and many people write them like that.
+        for line in (
+                "include x", "match all", "hostkeyalgorithms x",
+                "permitemptypasswords x", "strictmodes x", "usepam x",
+                "denyusers x", "maxstartups x", "pubkeyacceptedalgorithms x",
+                "hostbasedacceptedalgorithms x", "casignaturealgorithms x",
+                "permittunnel x", "gatewayports x", "disableforwarding x",
+                "permituserenvironment x", "kbdinteractiveauthentication x",
+                "allowusers x", "allowgroups x", "denygroups x",
+                "maxsessions x", "authenticationmethods x"):
+            keyword = parse_text(line + "\n")[0].keyword
+            self.assertNotEqual(keyword, keyword.lower(), line)
+
     def test_unknown_keyword_passes_through(self):
         self.assertEqual(canonical_keyword("InvisibleThing"), "InvisibleThing")
+
+    def test_an_old_name_gives_the_new_one(self):
+        for old, new in (
+                ("ChallengeResponseAuthentication",
+                 "KbdInteractiveAuthentication"),
+                ("skeyauthentication", "KbdInteractiveAuthentication"),
+                ("PubkeyAcceptedKeyTypes", "PubkeyAcceptedAlgorithms"),
+                ("HostbasedAcceptedKeyTypes", "HostbasedAcceptedAlgorithms"),
+                ("DSAAuthentication", "PubkeyAuthentication")):
+            with self.subTest(old=old):
+                self.assertEqual(canonical_keyword(old), new)
+                d = parse_text(old + " no\n")[0]
+                self.assertEqual((d.keyword, d.spelled), (new, old))
 
 
 class ParseTextTests(unittest.TestCase):
@@ -69,6 +103,113 @@ class ParseTextTests(unittest.TestCase):
         self.assertEqual(directives[0].value, "no")
 
 
+class LineEndTests(unittest.TestCase):
+    """Only a line feed ends a line for sshd. Other characters that look
+    like a line end must not turn the rest of a comment into a setting.
+    """
+
+    def test_other_line_ends_do_not_split_a_line(self):
+        for ch in "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029":
+            with self.subTest(ch=ascii(ch)):
+                self.assertEqual(
+                    parse_text("# note" + ch + "PermitRootLogin no\n"), [])
+                d = parse_text("Banner /a" + ch + "b\nUsePAM yes" + ch + "\n")
+                self.assertEqual([(x.keyword, x.line) for x in d],
+                                 [("Banner", 1), ("UsePAM", 2)])
+
+    def test_what_sshd_skips_at_both_ends(self):
+        for text in ("UsePAM yes\r\n", " \t\rUsePAM yes \t\r\n",
+                     "UsePAM yes \f\n", "UsePAM yes"):
+            with self.subTest(text=text):
+                self.assertEqual(parse_text(text)[0].args, ("yes",))
+
+    def test_a_line_that_starts_with_another_blank_is_no_setting(self):
+        # sshd calls it a bad option and does not start.
+        for ch in "\x0b\x0c\xa0\u3000\ufeff":
+            with self.subTest(ch=ascii(ch)):
+                self.assertNotEqual(
+                    parse_text(ch + "UsePAM yes\n")[0].keyword, "UsePAM")
+
+
+class ReachTests(unittest.TestCase):
+    def test_which_connections_satisfy_a_match_line(self):
+        for line, reach in (
+                ("all", ALL), ("ALL", ALL), ("User *", EVERYONE),
+                ("User=*", EVERYONE), ("user a,*", EVERYONE),
+                ("User **", EVERYONE), ('User "*"', EVERYONE),
+                ("Group *", EVERYONE), ("Host *", EVERYONE),
+                ("Address *", EVERYONE), ("LocalAddress *", EVERYONE),
+                ("Address 0.0.0.0/0,::/0", EVERYONE),
+                ("User * Host * Address *", EVERYONE),
+                ("User * # note", EVERYONE), ("all # don't", ALL),
+                # Older versions read these as "User *", newer ones refuse.
+                ("User = *", EVERYONE), ("User =*", EVERYONE),
+                # Up to 9.8 the quotes belong to the pattern.
+                ("User '*'", SOME), ("'all'", SOME), ("User \\*", SOME),
+                ("User *,!root", SOME), ("User !root,*", SOME),
+                ("User a*", SOME), ("User ?*", SOME), ("User", SOME),
+                ("Address 0.0.0.0/0", SOME), ("Address ::/0", SOME),
+                ("Address 0.0.0.0/0,::/0,!10.0.0.0/8", SOME),
+                ("User * Group git", SOME), ("LocalPort 22", SOME),
+                ("Invalid-User", SOME), ("RDomain *", SOME),
+                ("Unheard-Of *", SOME), ("all User *", SOME),
+                ("User * all", SOME), ("# all", SOME)):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    parse_text("Match " + line + "\n")[0].reach, reach)
+        self.assertEqual(reach_of([]), SOME)
+
+    def test_a_block_starts_with_match_and_ends_with_the_next_one(self):
+        d = parse_text("Port 1\nMatch all\nPort 2\nMatch User x\nPort 3\n"
+                       "Match User *\nPort 4\n")
+        self.assertEqual(
+            [(x.value, x.reach, x.block and x.block.line) for x in d
+             if x.keyword == "Port"],
+            [("1", GLOBAL, None), ("2", ALL, 2), ("3", SOME, 4),
+             ("4", EVERYONE, 6)])
+
+    def test_the_block_around_an_include_line_narrows_the_file(self):
+        want = {
+            (ALL, "all"): ALL, (ALL, "User *"): EVERYONE,
+            (ALL, "User x"): SOME, (EVERYONE, "all"): EVERYONE,
+            (EVERYONE, "User *"): EVERYONE, (EVERYONE, "User x"): SOME,
+            (SOME, "all"): SOME, (SOME, "User *"): SOME,
+        }
+        outer = {ALL: "all", EVERYONE: "User *", SOME: "User y"}
+        for (reach, line), expected in want.items():
+            with self.subTest(reach=reach, line=line):
+                block = parse_text("Match " + outer[reach] + "\n")[0]
+                d = parse_text("Port 1\nMatch " + line + "\nPort 2\n",
+                               "x", block)
+                self.assertEqual(
+                    [d[0].reach, d[2].reach], [reach, expected])
+
+    def test_applied(self):
+        for text, want in (
+                # Allowed after Match: the block wins, wherever it stands.
+                ("Banner a\nMatch all\nBanner b\n", "b"),
+                ("Match User *\nBanner b\nMatch all\nBanner c\n", "b"),
+                ("Banner a\nMatch User x\nBanner b\n", "a"),
+                ("Match User x\nBanner b\n", None),
+                # Not allowed there: "Match all" continues the global part.
+                ("Ciphers a\nMatch all\nCiphers b\n", "a"),
+                ("Match all\nCiphers b\n", "b"),
+                ("Match User *\nCiphers b\n", None)):
+            keyword = "Ciphers" if "Ciphers" in text else "Banner"
+            with self.subTest(text=text):
+                d = applied(index_by_keyword(parse_text(text)), keyword)
+                self.assertEqual(d and d.value, want)
+
+    def test_the_table_of_settings_uses_the_new_names(self):
+        for name in MATCH_KEYWORDS:
+            self.assertEqual(canonical_keyword(name).lower(), name)
+        self.assertIn("passwordauthentication", MATCH_KEYWORDS)
+        for name in ("usepam", "ciphers", "macs", "kexalgorithms", "port",
+                     "maxstartups", "strictmodes", "permituserenvironment",
+                     "hostkeyalgorithms", "logingracetime"):
+            self.assertNotIn(name, MATCH_KEYWORDS)
+
+
 class TokenizeLineTests(unittest.TestCase):
     """The expected results were compared with the OpenSSH 10.2 client,
     which reads its file with the same two functions as sshd.
@@ -83,6 +224,12 @@ class TokenizeLineTests(unittest.TestCase):
             ("User a=b", ("User", ["a=b"])),
             ('"User" a', ("User", ["a"])),
             ("=User a", ("User", ["a"])),
+            ('Us"er" a', ("User", ["a"])),
+            ('"Us"er a', ("Us", ["er", "a"])),
+            ('""User a', ("User", ["a"])),
+            ('"" User=a', ("User", ["a"])),
+            ('"User"=a', ("User", ["=a"])),
+            ('User"" a', ("User", ["a"])),
             ('User "a b" # c', ("User", ["a b"])),
             ("User 'a b'", ("User", ["a b"])),
             ('User "a"b', ("User", ["ab"])),

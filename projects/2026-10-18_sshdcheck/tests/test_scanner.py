@@ -16,10 +16,12 @@ Port 22
 Protocol 2
 PermitRootLogin no
 PasswordAuthentication no
+KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 HostbasedAuthentication no
 IgnoreRhosts yes
 MaxAuthTries 4
+MaxStartups 10:30:60
 LoginGraceTime 60
 ClientAliveInterval 300
 ClientAliveCountMax 3

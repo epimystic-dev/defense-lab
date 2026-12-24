@@ -36,7 +36,7 @@ Each folder has its own README, tests and LICENSE; click through for install and
 
 | Tool | What it does | Layer |
 |---|---|---|
-| [sshdcheck](projects/2026-10-18_sshdcheck/) | Static hardening linter for `sshd_config`: sixteen posture rules against CIS, Mozilla OpenSSH, and NIST SP 800-53. | linter |
+| [sshdcheck](projects/2026-10-18_sshdcheck/) | Static hardening linter for `sshd_config` and the files that it includes: 26 posture rules against CIS, Mozilla OpenSSH, and NIST SP 800-53. | linter |
 | [headerscheck](projects/2026-10-18_headerscheck/) | Static security-header posture linter for saved HTTP responses: seventeen rules against OWASP Secure Headers, OWASP ASVS v4, RFC 6265bis, RFC 6797. | linter |
 | [dnsrec](projects/2026-10-25_dnsrec/) | Static posture linter for SPF, DMARC, and DKIM DNS records: forty-two rules against RFC 7208, RFC 9989, RFC 6376, RFC 8463, NIST SP 800-177, and M3AAWG BCP. | linter |
 | [composecheck](projects/2026-10-25_composecheck/) | Static hardening linter for Dockerfile and docker-compose files: twenty-two rules against CIS Docker Benchmark, NIST SP 800-190, OWASP Docker Security Cheat Sheet, and CWE. | linter |

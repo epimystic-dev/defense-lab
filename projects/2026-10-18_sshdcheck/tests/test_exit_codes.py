@@ -16,7 +16,7 @@ from unittest import mock
 
 from tests import support
 
-from sshdcheck import cli, scanner
+from sshdcheck import cli, include, scanner
 
 
 PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -164,7 +164,7 @@ class UnmatchedFolderTests(unittest.TestCase):
     """A folder without a recognised file name is named in the text report."""
 
     LINE = ("no file name recognised in %s; a folder scan reads"
-            " sshd_config* and *sshd*.conf"
+            " sshd_config* and *sshd*.conf, and *.conf in sshd_config.d"
             "; to check another file, name the file itself\n")
 
     def _folder(self, *names):
@@ -184,14 +184,24 @@ class UnmatchedFolderTests(unittest.TestCase):
                         (code, self.LINE % folder + summary, ""))
 
     def test_the_line_also_stands_next_to_files_that_were_checked(self):
+        # A folder in which nothing was found is a part that is missing.
         empty, other = self._folder(), self._folder("ssh-server.txt")
-        for path, code in ((HEALTHY, 0), (WEAK, 2)):
-            with self.subTest(path=path):
-                rc, out, _err = support.run_cli([path, empty, other])
+        for path, options, code in (
+                (HEALTHY, [], 1), (HEALTHY, ["--strict"], 2), (WEAK, [], 2)):
+            with self.subTest(path=path, options=options):
+                rc, out, _err = support.run_cli(
+                    options + [path, empty, other])
                 self.assertEqual(rc, code)
+                self.assertEqual(
+                    "sshdcheck: unknown;" in out, path == HEALTHY)
                 self.assertEqual(
                     out.splitlines(True)[-2:-1],
                     [self.LINE % (empty + ", " + other)])
+
+    def test_the_json_report_names_the_folder(self):
+        empty = self._folder()
+        _rc, out, _err = support.run_cli(["--json", HEALTHY, empty])
+        self.assertEqual(json.loads(out)["unmatched_folders"], [empty])
 
     def test_no_line_when_a_name_was_recognised(self):
         rc, out, _err = support.run_cli([self._folder("sshd_config")])
@@ -212,24 +222,26 @@ class UnmatchedFolderTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name.replace("xx", "*"), self.LINE)
                 self.assertTrue(scanner._looks_like_sshd_config(name))
+        self.assertIn("*.conf in " + scanner.DROP_IN_FOLDER, self.LINE)
+        self.assertTrue(scanner._looks_like_drop_in("xx.conf"))
 
 
 class OneBadFileTests(unittest.TestCase):
     """An error nobody expected in one file must not end the run."""
 
     def _scan(self, error):
-        real = scanner.parse_text
+        real = include.parse_text
 
-        def fail(content):
+        def fail(content, *args):
             if "bad-file" in content:
                 raise error
-            return real(content)
+            return real(content, *args)
 
         with tempfile.TemporaryDirectory(prefix="sshdcheck_") as top:
             bad = os.path.join(top, "sshd_config.bad")
             with open(bad, "w", encoding="ascii") as f:
                 f.write("# bad-file\n")
-            with mock.patch.object(scanner, "parse_text", fail):
+            with mock.patch.object(include, "parse_text", fail):
                 rc, out, err = support.run_cli(["--json", bad, HEALTHY])
         self.assertEqual((rc, err), (2, ""))
         report = json.loads(out)

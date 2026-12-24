@@ -1,7 +1,7 @@
 """sshdcheck - static linter for sshd_config files.
 
-Reads an OpenSSH ``sshd_config`` file the operator has saved and reports
-posture defects against public hardening guidance (CIS Ubuntu Linux
+Reads an OpenSSH ``sshd_config`` file the operator has saved, with the
+files that it includes, and reports posture defects against public hardening guidance (CIS Ubuntu Linux
 24.04 LTS Benchmark, Mozilla OpenSSH Guidelines, NIST SP 800-53).
 
 Zero dependencies. Python 3.9+.
@@ -9,7 +9,7 @@ Zero dependencies. Python 3.9+.
 
 from __future__ import annotations
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
 from .rules import REGISTRY, Check, Rule
 from .types import Finding, Options, ScanResult, Severity, Verdict

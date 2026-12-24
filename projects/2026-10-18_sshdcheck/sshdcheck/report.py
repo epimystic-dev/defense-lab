@@ -10,6 +10,7 @@ from .types import ScanResult, Severity
 
 
 _SEVERITY_ORDER = (Severity.HIGH, Severity.MEDIUM, Severity.INFO)
+_MANY = 20
 
 
 def _severity_label(sev: Severity) -> str:
@@ -42,8 +43,8 @@ def _visible(text: str) -> str:
     return "".join(out)
 
 
-def _write_unmatched(result: ScanResult, stream: TextIO) -> None:
-    """Say in one line which folders gave nothing to check, and why."""
+def _write_notes(result: ScanResult, stream: TextIO) -> None:
+    """Say in one line each what was not checked, and why."""
     if result.unmatched_folders:
         stream.write(
             "no file name recognised in "
@@ -51,6 +52,64 @@ def _write_unmatched(result: ScanResult, stream: TextIO) -> None:
             + "; a folder scan reads " + FOLDER_NAMES
             + "; to check another file, name the file itself\n"
         )
+    for n in result.includes_not_followed:
+        stream.write(
+            "not followed: Include " + _visible(n.pattern) + " ("
+            + _visible(n.path) + ":" + str(n.line) + "): "
+            + _visible(n.reason) + "\n"
+        )
+    if result.files_not_loaded:
+        more = len(result.files_not_loaded) - _MANY
+        stream.write(
+            "not judged, because no Include line that was followed loads"
+            " them: "
+            + _visible(", ".join(result.files_not_loaded[:_MANY]))
+            + (" and " + str(more) + " more; --json names them"
+               if more > 0 else "") + "\n"
+        )
+    if result.main_file_not_read:
+        stream.write(
+            "not judged: the main file of the drop-in files in "
+            + _visible(", ".join(result.main_file_not_read))
+            + ". A line above its Include line wins over them"
+            + ("; these files do not set "
+               + ", ".join(result.settings_left_open)
+               if result.settings_left_open else "") + "\n"
+        )
+    for b in result.match_blocks_not_judged[:_MANY]:
+        stream.write(
+            "not judged: Match " + _visible(b.criteria) + " ("
+            + _visible(b.path) + ":" + str(b.line)
+            + ") holds for some connections only\n"
+        )
+    if len(result.match_blocks_not_judged) > _MANY:
+        stream.write(
+            "not judged: "
+            + str(len(result.match_blocks_not_judged) - _MANY)
+            + " more Match blocks; --json names them\n")
+    if result.effective_output:
+        stream.write(
+            "output of sshd -T, which leaves out Match blocks; if the server"
+            " has any, scan its files too: "
+            + _visible(", ".join(result.effective_output)) + "\n"
+        )
+
+
+def _write_summary(result: ScanResult, stream: TextIO) -> None:
+    stream.write(
+        "sshdcheck: " + result.verdict.value
+        + "; files=" + str(result.files_scanned)
+        + " directives=" + str(result.directives_scanned)
+        + " findings=" + str(len(result.findings))
+    )
+    if result.includes_not_followed:
+        stream.write(
+            " includes-not-followed=" + str(len(result.includes_not_followed)))
+    if result.match_blocks_not_judged:
+        stream.write(
+            " match-blocks-not-judged="
+            + str(len(result.match_blocks_not_judged)))
+    stream.write("\n")
 
 
 def write_text(result: ScanResult, stream: TextIO) -> None:
@@ -58,15 +117,6 @@ def write_text(result: ScanResult, stream: TextIO) -> None:
     lines (header, hint, citation) so grep-based CI pipelines can anchor
     on the rule-id line.
     """
-    if not result.findings:
-        _write_unmatched(result, stream)
-        stream.write(
-            "sshdcheck: " + result.verdict.value
-            + "; files=" + str(result.files_scanned)
-            + " directives=" + str(result.directives_scanned)
-            + " findings=0\n"
-        )
-        return
     by_sev = {s: [f for f in result.findings if f.severity is s]
               for s in _SEVERITY_ORDER}
     for sev in _SEVERITY_ORDER:
@@ -85,13 +135,8 @@ def write_text(result: ScanResult, stream: TextIO) -> None:
                 stream.write("    hint: " + _visible(f.hint) + "\n")
             if f.citation:
                 stream.write("    cite: " + _visible(f.citation) + "\n")
-    _write_unmatched(result, stream)
-    stream.write(
-        "sshdcheck: " + result.verdict.value
-        + "; files=" + str(result.files_scanned)
-        + " directives=" + str(result.directives_scanned)
-        + " findings=" + str(len(result.findings)) + "\n"
-    )
+    _write_notes(result, stream)
+    _write_summary(result, stream)
 
 
 def write_json(result: ScanResult, stream: TextIO) -> None:
