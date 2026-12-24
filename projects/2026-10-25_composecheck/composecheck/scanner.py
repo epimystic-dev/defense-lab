@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Iterable, List, Optional
 
+from ._walk import walk
 from .parse_compose import ComposeTree, parse_compose
 from .parse_dockerfile import Instruction, parse_dockerfile
 from .rules import run_all
@@ -85,6 +86,18 @@ def _not_scanned(path: str, message: str, hint: str, error: str) -> ScanResult:
     )
 
 
+def _unreadable(path: str, what: str, error: Exception) -> ScanResult:
+    """Return the result for a file or folder that was not judged. An
+    error that nobody expected is named by its type as well.
+    """
+    reason = str(error)
+    if not isinstance(error, (OSError, UnreadableText)):
+        reason = type(error).__name__ + ": " + reason
+    hint = "If this is expected, name the files instead of the folder."
+    return _not_scanned(path, "cannot read " + what + ": " + reason,
+                        hint if what == "folder" else "", reason)
+
+
 def _nothing_recognised(k: FileKind, instructions: List[Instruction],
                         compose: Optional[ComposeTree]) -> str:
     """Say what is missing from a file that gave the rules nothing."""
@@ -158,21 +171,30 @@ def scan_text(content: str, path: str, options: Options,
 
 def scan_file(path: str, options: Options,
               kind: Optional[FileKind] = None) -> ScanResult:
-    """Scan one file. Input that cannot be read becomes a single HIGH finding."""
+    """Scan one file. Input that cannot be read, and any other error while
+    judging this file, becomes a single HIGH finding, so the next files
+    are still judged.
+    """
     try:
         content, _note = read_text(path)
-    except (OSError, UnreadableText) as e:
-        return _not_scanned(path, "cannot read file: " + str(e), "", str(e))
-    return scan_text(content, path, options, kind)
+        return scan_text(content, path, options, kind)
+    except Exception as e:
+        return _unreadable(path, "file", e)
 
 
 def scan_paths(paths: Iterable[str], options: Options,
                kind: Optional[FileKind] = None) -> ScanResult:
     """Scan every path, merging into one ScanResult."""
     merged = ScanResult()
+
+    def locked(e: OSError) -> None:
+        # os.walk() passes over a folder it cannot list unless told.
+        merged.findings.extend(
+            _unreadable(e.filename or p, "folder", e).findings)
+
     for p in paths:
         if os.path.isdir(p):
-            for root, _dirs, files in os.walk(p):
+            for root, _dirs, files in walk(p, locked):
                 for name in files:
                     full = os.path.join(root, name)
                     k = classify_filename(full)

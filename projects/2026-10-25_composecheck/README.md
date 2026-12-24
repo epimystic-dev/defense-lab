@@ -189,12 +189,24 @@ adds an INFO line to a scanned override file (see below).
 
 ## Changes in 0.2.1
 
-- An internal error, for example on a compose file with a thousand
-  nested levels, ends with exit code 2 and one line on stderr. Before,
-  it printed a traceback and ended with 1, the code for warnings only.
+- An internal error ends with exit code 2 and one line on stderr.
+  Before, it printed a traceback and ended with 1, the code for
+  warnings only.
+- A folder that cannot be listed is reported as COMPOSE-000 HIGH (exit
+  2), like a file that cannot be read; before, it was left out without a
+  word. If that is expected, name the files instead of the folder. An
+  unexpected error in one file is reported the same way, and the other
+  files are still judged.
+- Symbolic links to folders are not followed. A folder that a Windows
+  junction leads to is read once; before, a junction back to a folder
+  above it made the scan read the same files up to 64 times.
+- A compose file with more than 256 levels of indented mappings and lists
+  is refused with COMPOSE-000 HIGH on every Python version. Flow text
+  (`[...]`, `{...}`) nested deeper than 50 levels is not evaluated; inside
+  a service DC-012 reports it.
 - `examples/weak_Dockerfile` no longer holds the line that pipes a
-  download into a shell (DKF-006), because this lab does not store such
-  lines as files. The tests add it in memory.
+  download into a shell (DKF-006), because this lab keeps such lines out
+  of its example files. The tests add it in memory.
 - Building from source needs setuptools 77.0.3 or later, because the
   package states its licence in the current form.
 

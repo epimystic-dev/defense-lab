@@ -2,7 +2,8 @@
 # composecheck catches. Every weakness here is a shape, not an attack;
 # the secret-shaped values below are the literal strings "changeme"
 # and "notasecret", not real credentials. A download piped into a shell
-# (DKF-006) is left out, because this lab does not store such lines.
+# (DKF-006) is left out, because this lab keeps such lines out of its
+# example files.
 
 FROM ubuntu:latest
 

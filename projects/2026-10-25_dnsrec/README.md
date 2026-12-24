@@ -84,6 +84,9 @@ be piped into another tool unread.
 - An internal error ends with exit code 2 and one line on stderr.
   Before, it printed a traceback and ended with 1, the code for
   warnings only.
+- An unexpected error in one file is reported as DNSREC-000 HIGH (exit
+  2), like a file that cannot be read, and the other files are still
+  judged.
 - Building from source needs setuptools 77.0.3 or later, because the
   package states its licence in the current form.
 

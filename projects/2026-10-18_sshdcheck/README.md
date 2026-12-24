@@ -145,6 +145,14 @@ file that starts with one. `SSH-000` cannot be disabled.
 - An internal error ends with exit code 2 and one line on stderr.
   Before, it printed a traceback and ended with 1, the code for
   warnings only.
+- A folder that cannot be listed is reported as SSH-000 HIGH (exit 2),
+  like a file that cannot be read; before, it was left out without a
+  word. If that is expected, name the files instead of the folder. An
+  unexpected error in one file is reported the same way, and the other
+  files are still judged.
+- Symbolic links to folders are not followed. A folder that a Windows
+  junction leads to is read once; before, a junction back to a folder
+  above it made the scan read the same files up to 64 times.
 - Building from source needs setuptools 77.0.3 or later, because the
   package states its licence in the current form.
 

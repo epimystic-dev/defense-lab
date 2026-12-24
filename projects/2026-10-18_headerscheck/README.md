@@ -164,9 +164,15 @@ verdict rollup. It cannot be disabled.
 
 ### 0.2.1
 
-An internal error, for example on a HAR file with thousands of nested
-brackets, ends with exit code 2 and one line on stderr. Before, it
-printed a traceback and ended with 1, the code for warnings only.
+An internal error ends with exit code 2 and one line on stderr. Before,
+it printed a traceback and ended with 1, the code for warnings only.
+A folder that cannot be listed is reported as HDR-000 HIGH (exit 2),
+like a file that cannot be read; before, it was left out without a word.
+If that is expected, name the files instead of the folder. Symbolic links
+to folders are not followed, and a folder that a Windows junction leads to
+is read once. An unexpected error in one file is reported the same way, and the other
+files are still judged. JSON with more than 256 nested levels is refused
+with HDR-000 on every Python version.
 Building from source needs setuptools 77.0.3 or later, because the
 package states its licence in the current form.
 

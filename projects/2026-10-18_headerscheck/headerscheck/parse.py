@@ -41,6 +41,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, List, Optional, Set, Tuple
 
+from . import _jsonguard
+
 
 @dataclass(frozen=True)
 class Response:
@@ -117,7 +119,7 @@ def read_capture(content: str) -> Capture:
         return Capture(error="file is empty", no_response=True)
     if shape == "json":
         try:
-            doc = json.loads(content)
+            doc = _jsonguard.loads(content)
         except json.JSONDecodeError as e:
             return Capture(error=(
                 "invalid JSON at line " + str(e.lineno) + " column "

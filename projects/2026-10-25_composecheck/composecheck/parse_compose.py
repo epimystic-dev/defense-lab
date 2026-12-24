@@ -26,6 +26,9 @@ What this parser does NOT handle:
 
 A service that uses anything from the last two points gets one entry in
 ``ComposeTree.notes``, so that a rule can say what was not evaluated.
+More than 256 levels of indented mappings and lists raise
+``UnreadableText``. Flow text nested deeper than 50 levels counts as flow
+text that does not parse.
 
 The parser returns a ``Service`` list plus a top-level ``Node`` tree.
 A service is a direct child of the top-level ``services:`` key; its
@@ -37,6 +40,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+from .textio import UnreadableText
 
 
 # ---------------------------------------------------------------------------
@@ -319,23 +324,37 @@ def _is_item(text: str) -> bool:
     return text == "-" or text.startswith("- ")
 
 
-def _parse_block(lines: List[_Line], start: int, indent: int
+# The parser calls itself for each nested mapping or list. The limit is
+# fixed, so that the answer does not depend on the Python version.
+_MAX_DEPTH = 256
+
+
+def _check_depth(depth: int, line: int) -> None:
+    if depth > _MAX_DEPTH:
+        raise UnreadableText(
+            "nesting deeper than " + str(_MAX_DEPTH) + " levels at line "
+            + str(line))
+
+
+def _parse_block(lines: List[_Line], start: int, indent: int, depth: int
                  ) -> Tuple[int, Any]:
     """Parse a block starting at ``lines[start]`` whose contents are
-    indented to exactly ``indent`` columns. Returns (next_index, value).
+    indented to exactly ``indent`` columns. ``depth`` counts the mappings
+    and lists down to this one. Returns (next_index, value).
     """
     if start >= len(lines) or lines[start].indent < indent:
         return start, Scalar("", lines[start - 1].line if start else 0)
     first = lines[start]
     if _is_item(first.text):
-        return _parse_sequence(lines, start, indent)
+        return _parse_sequence(lines, start, indent, depth)
     if first.text[0] in "[{":
         return _parse_value(lines, start, first.text)
-    return _parse_mapping(lines, start, indent)
+    return _parse_mapping(lines, start, indent, depth)
 
 
-def _parse_mapping(lines: List[_Line], start: int, indent: int
+def _parse_mapping(lines: List[_Line], start: int, indent: int, depth: int
                    ) -> Tuple[int, Dict[str, Any]]:
+    _check_depth(depth, lines[start].line)
     out: Dict[str, Any] = {}
     i = start
     while i < len(lines):
@@ -358,7 +377,8 @@ def _parse_mapping(lines: List[_Line], start: int, indent: int
             next_i = i + 1
             if next_i < len(lines) and lines[next_i].indent > indent:
                 nested_indent = lines[next_i].indent
-                next_i, value = _parse_block(lines, next_i, nested_indent)
+                next_i, value = _parse_block(
+                    lines, next_i, nested_indent, depth + 1)
                 out[key] = value
                 i = next_i
                 continue
@@ -366,7 +386,8 @@ def _parse_mapping(lines: List[_Line], start: int, indent: int
                     and _is_item(lines[next_i].text)):
                 # YAML 1.2.2 section 8.2.3: a list may stand at the
                 # indentation of its key.
-                i, out[key] = _parse_sequence(lines, next_i, indent)
+                i, out[key] = _parse_sequence(
+                    lines, next_i, indent, depth + 1)
                 continue
             else:
                 # Empty block (common for secrets etc.) - represent as
@@ -380,8 +401,9 @@ def _parse_mapping(lines: List[_Line], start: int, indent: int
     return i, out
 
 
-def _parse_sequence(lines: List[_Line], start: int, indent: int
+def _parse_sequence(lines: List[_Line], start: int, indent: int, depth: int
                     ) -> Tuple[int, List[Any]]:
+    _check_depth(depth, lines[start].line)
     out: List[Any] = []
     i = start
     while i < len(lines):
@@ -398,7 +420,8 @@ def _parse_sequence(lines: List[_Line], start: int, indent: int
             next_i = i + 1
             if next_i < len(lines) and lines[next_i].indent > indent:
                 nested_indent = lines[next_i].indent
-                next_i, value = _parse_block(lines, next_i, nested_indent)
+                next_i, value = _parse_block(
+                    lines, next_i, nested_indent, depth + 1)
                 out.append(value)
                 i = next_i
                 continue
@@ -429,7 +452,7 @@ def _parse_sequence(lines: List[_Line], start: int, indent: int
             # that is indented to the column of its first key.
             body_indent = indent + len(ln.text) - len(ln.text[1:].lstrip())
             lines[i] = _Line(indent=body_indent, text=body, line=ln.line)
-            i, value = _parse_mapping(lines, i, body_indent)
+            i, value = _parse_mapping(lines, i, body_indent, depth + 1)
             out.append(value)
             continue
         out.append(_scalar(body, ln.line))
@@ -459,7 +482,7 @@ def parse_compose(content: str) -> ComposeTree:
     lines = _preprocess(content)
     if not lines:
         return ComposeTree()
-    _, root = _parse_mapping(lines, 0, 0)
+    _, root = _parse_mapping(lines, 0, 0, 1)
     tree = ComposeTree(root=root)
     if "include" in root:
         tree.notes.append((

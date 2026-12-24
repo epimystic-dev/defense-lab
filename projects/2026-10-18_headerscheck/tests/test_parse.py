@@ -230,6 +230,29 @@ class JsonTests(unittest.TestCase):
         self.assertIsNotNone(err)
 
 
+class NestingTests(unittest.TestCase):
+    """The limit is fixed, whatever depth this Python can read."""
+
+    @staticmethod
+    def _har(levels):
+        # The outer brace is the first level.
+        return ('{"response": {"headers": []}, "x": '
+                + "[" * (levels - 1) + "]" * (levels - 1) + "}")
+
+    def test_256_levels_are_read(self):
+        self.assertIsNone(read_capture(self._har(256)).error)
+
+    def test_257_levels_are_refused(self):
+        c = read_capture(self._har(257))
+        self.assertEqual(c.responses, [])
+        self.assertIn("nesting deeper than 256 levels", c.error)
+        self.assertFalse(c.no_response)
+
+    def test_brackets_in_a_string_do_not_count(self):
+        self.assertIsNone(read_capture(
+            '{"headers": {}, "x": "' + "[" * 5000 + '"}').error)
+
+
 class HstsParseTests(unittest.TestCase):
     def test_basic(self):
         d = parse_hsts_directives(

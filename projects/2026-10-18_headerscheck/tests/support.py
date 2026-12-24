@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import io
 import os
 import tempfile
-from typing import Iterable, Optional, Sequence, Tuple
+from typing import Iterable, Iterator, Optional, Sequence, Tuple
+from unittest import mock
 
 from headerscheck.cli import main as cli_main
 from headerscheck.parse import load
@@ -51,6 +54,23 @@ def run_cli(argv: Sequence[str]) -> Tuple[int, str, str]:
     err = io.StringIO()
     rc = cli_main(list(argv), stdout=out, stderr=err)
     return rc, out.getvalue(), err.getvalue()
+
+
+@contextlib.contextmanager
+def locked_folder(folder: str) -> Iterator[None]:
+    """Let every listing of ``folder`` fail, and of no other folder. Real
+    permissions work differently on Windows and do not stop root.
+    """
+    def refuse(real):
+        def listing(path="."):
+            if os.path.abspath(path) == os.path.abspath(folder):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return real(path)
+        return listing
+
+    with mock.patch.object(os, "scandir", refuse(os.scandir)), \
+            mock.patch.object(os, "listdir", refuse(os.listdir)):
+        yield
 
 
 def rule_ids(findings: Iterable[Finding]) -> Tuple[str, ...]:

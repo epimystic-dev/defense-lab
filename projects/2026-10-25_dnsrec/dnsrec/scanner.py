@@ -151,57 +151,65 @@ def _judge(
     return r
 
 
-def _with_zones(parsed: Iterable[Parsed], options: Options) -> Options:
-    return replace(options, zones=ZoneIndex(
-        p for p in parsed if isinstance(p, ZoneText)))
-
-
 def scan_text(content: str, path: str, options: Options) -> ScanResult:
     """Scan one text buffer. ``path`` is the display label."""
     parsed = _parse(content, options)
-    return _judge(
-        parsed, content, "", path, _with_zones([parsed], options))
+    zones = ZoneIndex([parsed] if isinstance(parsed, ZoneText) else [])
+    return _judge(parsed, content, "", path, replace(options, zones=zones))
 
 
 def scan_file(path: str, options: Options) -> ScanResult:
-    """Scan one file. IO errors become a single HIGH finding so the
-    verdict rollup stays uniform.
+    """Scan one file. IO errors and any other error while judging it
+    become a single HIGH finding so the verdict rollup stays uniform.
     """
     return _scan_files([path], options)[0]
 
 
 def _unreadable(path: str, error: Exception) -> ScanResult:
+    """Return the result for a file that was not judged. An error that
+    nobody expected is named by its type as well.
+    """
+    reason = str(error)
+    if not isinstance(error, (OSError, UnreadableText)):
+        reason = type(error).__name__ + ": " + reason
     return ScanResult(
         findings=[_input_finding(
-            Severity.HIGH, "cannot read file: " + str(error), path)],
+            Severity.HIGH, "cannot read file: " + reason, path)],
         files_scanned=0,
         records_scanned=0,
         verdict=Verdict.UNHEALTHY,
-        error=str(error),
+        error=reason,
     )
 
 
 def _scan_files(paths: List[str], options: Options) -> List[ScanResult]:
     """Scan files as one run. All of them are parsed before the first is
-    judged, because DMARC-015 also looks at the other zones.
+    judged, because DMARC-015 also looks at the other zones. A file that
+    fails in either step is reported, and the others are still judged.
     """
+    zones = ZoneIndex()
     loaded: List[Union[ScanResult, Tuple[str, Parsed, str, str]]] = []
     for path in paths:
         try:
             content, note = read_text(path)
-        except (OSError, UnreadableText) as e:
+            parsed = _parse(content, options)
+            if isinstance(parsed, ZoneText):
+                zones.add(parsed)
+        except Exception as e:
             loaded.append(_unreadable(path, e))
             continue
-        loaded.append((path, _parse(content, options), content, note))
-    options = _with_zones(
-        (item[1] for item in loaded if isinstance(item, tuple)), options)
+        loaded.append((path, parsed, content, note))
+    options = replace(options, zones=zones)
     out: List[ScanResult] = []
     for item in loaded:
         if isinstance(item, ScanResult):
             out.append(item)
             continue
         path, parsed, content, note = item
-        out.append(_judge(parsed, content, note, path, options))
+        try:
+            out.append(_judge(parsed, content, note, path, options))
+        except Exception as e:
+            out.append(_unreadable(path, e))
     return out
 
 

@@ -121,10 +121,18 @@ def main(
     try:
         return _main(argv, stdout, stderr)
     except Exception as exc:
-        text = ascii(str(exc))[1:-1]
-        (stderr if stderr is not None else sys.stderr).write(
-            "dnsrec: internal error: %s: %s\n" % (type(exc).__name__, text)
-        )
+        try:
+            text = ascii(str(exc))[1:-1]
+        except Exception:
+            text = "(no message)"
+        err = stderr if stderr is not None else sys.stderr
+        try:
+            err.write("dnsrec: internal error: %s: %s\n" % (type(exc).__name__, text))
+        except Exception:
+            # stderr is closed or full; the exit code still counts. Python would
+            # flush sys.stderr again at exit and end with 120.
+            if err is sys.stderr:
+                sys.stderr = None
         return 2
 
 

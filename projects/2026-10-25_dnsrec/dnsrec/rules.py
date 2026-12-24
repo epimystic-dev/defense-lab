@@ -686,13 +686,16 @@ class ZoneIndex:
         # Zone name -> the files that hold this zone.
         self._files: Dict[str, List[ZoneText]] = {}
         for zone in zones:
-            self.permits.update(
-                r.owner for r in zone.records if _dmarc_version_ok(r.value))
-            self.permits.update(
-                name for name, types in zone.types.items()
-                if "CNAME" in types)
-            for name in _zone_names(zone):
-                self._files.setdefault(name, []).append(zone)
+            self.add(zone)
+
+    def add(self, zone: ZoneText) -> None:
+        self.permits.update(
+            r.owner for r in zone.records if _dmarc_version_ok(r.value))
+        self.permits.update(
+            name for name, types in zone.types.items()
+            if "CNAME" in types)
+        for name in _zone_names(zone):
+            self._files.setdefault(name, []).append(zone)
 
     def holds(self, name: str) -> bool:
         """True when ``name`` lies in a zone of some file and is not

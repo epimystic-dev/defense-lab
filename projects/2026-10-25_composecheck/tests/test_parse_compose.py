@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import shutil
 import unittest
 
 from tests import support  # noqa: F401
 
 from composecheck.parse_compose import Scalar, parse_compose
+from composecheck.scanner import scan_file
+from composecheck.textio import UnreadableText
+from composecheck.types import Options
 
 
 COMPOSE_BASIC = """\
@@ -258,6 +262,52 @@ class NoteTests(unittest.TestCase):
         svc = ("services:\n  web:\n    command: \"*\"\n"
                "    image: nginx\n    test: [\"CMD\", \"*a\", '&b']\n")
         self.assertEqual(parse_compose(svc).notes, [])
+
+
+class NestingTests(unittest.TestCase):
+    """The limit is fixed, whatever depth this Python can reach."""
+
+    # The service sits on the third level: root, services, a.
+    HEAD = "services:\n a:\n  privileged: true\n"
+
+    @classmethod
+    def _mappings(cls, levels):
+        return cls.HEAD + "".join(
+            " " * n + "x:\n" for n in range(2, levels - 1)) \
+            + " " * (levels - 1) + "x: 1\n"
+
+    @classmethod
+    def _lists(cls, levels):
+        return cls.HEAD + "  x:\n" + "".join(
+            " " * n + "-\n" for n in range(3, levels - 1)) \
+            + " " * (levels - 1) + "- 1\n"
+
+    def _scan(self, text):
+        folder, path = support.write_temp(text, "compose.yml")
+        self.addCleanup(shutil.rmtree, folder)
+        return scan_file(path, Options())
+
+    def test_256_levels_are_judged(self):
+        for make in (self._mappings, self._lists):
+            with self.subTest(shape=make.__name__):
+                r = self._scan(make(256))
+                self.assertEqual(r.files_scanned, 1)
+                self.assertIn("DC-001", support.rule_ids(r.findings))
+
+    def test_257_levels_are_refused(self):
+        for make in (self._mappings, self._lists):
+            with self.subTest(shape=make.__name__):
+                text = make(257)
+                with self.assertRaises(UnreadableText):
+                    parse_compose(text)
+                r = self._scan(text)
+                self.assertEqual(r.files_scanned, 0)
+                self.assertEqual(
+                    support.rule_ids(r.findings), ("COMPOSE-000",))
+                self.assertEqual(
+                    r.findings[0].message,
+                    "cannot read file: nesting deeper than 256 levels at"
+                    " line " + str(text.count("\n")))
 
 
 if __name__ == "__main__":
