@@ -23,8 +23,7 @@ up, or that it has none in the books. It is no evidence
   their statements to saved files is our step, and that step can be wrong.
 
 The books are published under CC BY-NC-ND 4.0. This page, and the rules that
-were worked out from the books, are published with the author's permission. The
-permission does not say that the derivation is right or that the tool works.
+were worked out from the books, are published with the author's permission.
 
 Everything on this page is in our own words, except the sentences in the last
 section.

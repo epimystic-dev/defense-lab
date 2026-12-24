@@ -48,6 +48,5 @@ This page is what CI and the publish gate hold a project to.
 ## How publishing works
 
 A build produces a project locally. A deterministic gate runs the checks above plus a
-de-brand / secret scan. A human approves the batch. Only then is it pushed, on a scheduled
-day, together with its row in the root README index. Daily maintenance commits land only on
-already-published projects.
+de-brand / secret scan. A human approves the batch. Only then is it pushed, together with its
+row in the root README index. Maintenance commits land only on already-published projects.
