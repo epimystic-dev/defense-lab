@@ -44,10 +44,20 @@ python -m sshdcheck --disable SSH-005 /etc/ssh/sshd_config
 The CLI exits:
 
 - `0` healthy
-- `1` needs-attention (MEDIUM findings only, or INFO under `--strict`)
+- `1` needs-attention (MEDIUM findings only, or INFO under `--strict`),
+  or unknown (no file was checked, because no file name in the folder
+  was recognised); under `--strict`, unknown gives `2`
 - `2` unhealthy (any HIGH finding, or unreadable input), and for a
   usage error such as an unknown rule id after `--only` or `--disable`,
   or for an internal error, which prints one line on stderr
+
+A folder is searched with its subfolders. The scan reads files whose
+name starts with `sshd_config`, and files whose name holds `sshd` and
+ends in `.conf`; the names are case-sensitive. Files with other names are
+passed over, also the usual drop-in files such as
+`sshd_config.d/50-cloud-init.conf`. If no name in a folder is
+recognised, the text report says so. A file that you name yourself is
+read whatever it is called.
 
 INFO findings are shown only with `--include-info` or `--strict`.
 
@@ -139,6 +149,14 @@ file that starts with one. `SSH-000` cannot be disabled.
   leaves the default verdict healthy. If your policy forbids every form
   of root login, use `--only SSH-001` with `--strict`; the exit code is
   then 1.
+
+## Changes in 0.2.2
+
+- When no file name in a folder is recognised, the text report says so
+  in one line and lists the names that a folder scan reads. Before, it
+  gave only the verdict, or nothing at all when other files were
+  checked in the same run. Verdicts, exit codes and the JSON output are
+  unchanged.
 
 ## Changes in 0.2.1
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sshdcheck"
-version = "0.2.1"
+version = "0.2.2"
 description = "Static hardening linter for sshd_config files - flags sixteen posture defects against CIS, Mozilla OpenSSH, and NIST SP 800-53 controls."
 readme = "README.md"
 license = "MIT"

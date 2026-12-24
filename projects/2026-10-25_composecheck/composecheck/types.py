@@ -68,6 +68,8 @@ class ScanResult:
     instructions_scanned: int = 0
     verdict: Verdict = Verdict.UNKNOWN
     error: Optional[str] = None
+    # Folders named by the user in which no file name was recognised.
+    unmatched_folders: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {

@@ -17,6 +17,8 @@ from .verdict import compute_verdict
 # passes a directory - we only scan plausible candidates. A user can
 # still pass any single file explicitly.
 _SSHD_NAMES = ("sshd_config", "sshd.conf")
+# What the report says about them; keep it in step with the function below.
+FOLDER_NAMES = "sshd_config* and *sshd*.conf"
 
 
 def _looks_like_sshd_config(name: str) -> bool:
@@ -115,14 +117,20 @@ def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
 
     for p in paths:
         if os.path.isdir(p):
+            recognised = False
+            before = len(merged.findings)
             for root, _dirs, files in walk(p, locked):
                 for name in files:
                     full = os.path.join(root, name)
                     if _looks_like_sshd_config(full):
+                        recognised = True
                         r = scan_file(full, options)
                         merged.findings.extend(r.findings)
                         merged.files_scanned += r.files_scanned
                         merged.directives_scanned += r.directives_scanned
+            # A folder that cannot be listed is a finding already.
+            if not recognised and len(merged.findings) == before:
+                merged.unmatched_folders.append(p)
         else:
             r = scan_file(p, options)
             merged.findings.extend(r.findings)
@@ -135,4 +143,4 @@ def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
     return merged
 
 
-__all__ = ["scan_text", "scan_file", "scan_paths"]
+__all__ = ["FOLDER_NAMES", "scan_text", "scan_file", "scan_paths"]

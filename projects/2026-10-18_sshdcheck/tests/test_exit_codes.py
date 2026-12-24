@@ -1,5 +1,5 @@
-"""Exit code 1 means "warnings only", so a run that did not finish or
-that checked nothing must never end with it, or with 0.
+"""Exit code 1 means "warnings only" or "unknown", so a run that did not
+finish must never end with it, or with 0.
 """
 
 from __future__ import annotations
@@ -158,6 +158,60 @@ class LockedFolderTests(unittest.TestCase):
 
     def test_the_named_folder_itself(self):
         self.assertEqual(self._scan(""), 0)
+
+
+class UnmatchedFolderTests(unittest.TestCase):
+    """A folder without a recognised file name is named in the text report."""
+
+    LINE = ("no file name recognised in %s; a folder scan reads"
+            " sshd_config* and *sshd*.conf"
+            "; to check another file, name the file itself\n")
+
+    def _folder(self, *names):
+        folder = tempfile.TemporaryDirectory(prefix="sshdcheck_")
+        self.addCleanup(folder.cleanup)
+        for name in names:
+            shutil.copy(HEALTHY, os.path.join(folder.name, name))
+        return folder.name
+
+    def test_the_line_and_the_exit_codes(self):
+        summary = "sshdcheck: unknown; files=0 directives=0 findings=0\n"
+        for folder in (self._folder(), self._folder("ssh-server.txt")):
+            for options, code in (([], 1), (["--strict"], 2)):
+                with self.subTest(options=options, files=os.listdir(folder)):
+                    self.assertEqual(
+                        support.run_cli(options + [folder]),
+                        (code, self.LINE % folder + summary, ""))
+
+    def test_the_line_also_stands_next_to_files_that_were_checked(self):
+        empty, other = self._folder(), self._folder("ssh-server.txt")
+        for path, code in ((HEALTHY, 0), (WEAK, 2)):
+            with self.subTest(path=path):
+                rc, out, _err = support.run_cli([path, empty, other])
+                self.assertEqual(rc, code)
+                self.assertEqual(
+                    out.splitlines(True)[-2:-1],
+                    [self.LINE % (empty + ", " + other)])
+
+    def test_no_line_when_a_name_was_recognised(self):
+        rc, out, _err = support.run_cli([self._folder("sshd_config")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(out.splitlines()), 1, out)
+
+    def test_no_line_for_a_folder_that_cannot_be_listed(self):
+        folder = self._folder()
+        with support.locked_folder(folder):
+            rc, out, _err = support.run_cli([folder])
+        self.assertEqual(rc, 2)
+        self.assertNotIn("no file name recognised", out)
+
+    def test_every_name_in_the_line_is_recognised(self):
+        for name in (
+                "sshd_configxx", "xxsshdxx.conf",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name.replace("xx", "*"), self.LINE)
+                self.assertTrue(scanner._looks_like_sshd_config(name))
 
 
 class OneBadFileTests(unittest.TestCase):

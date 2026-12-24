@@ -24,6 +24,12 @@ _OVERRIDE_NAMES = {
     "docker-compose.override.yml", "docker-compose.override.yaml",
     "compose.override.yml", "compose.override.yaml",
 }
+# What the report says about the names that classify_filename() knows.
+FOLDER_NAMES = (
+    "Dockerfile, Containerfile, Dockerfile.*, *.Dockerfile, compose.yml,"
+    " compose.override.yml, docker-compose.yml, docker-compose.*.yml and"
+    " *.compose.yml (or .yaml)"
+)
 
 
 def classify_filename(path: str) -> FileKind:
@@ -194,16 +200,22 @@ def scan_paths(paths: Iterable[str], options: Options,
 
     for p in paths:
         if os.path.isdir(p):
+            recognised = False
+            before = len(merged.findings)
             for root, _dirs, files in walk(p, locked):
                 for name in files:
                     full = os.path.join(root, name)
                     k = classify_filename(full)
                     if k is FileKind.UNKNOWN:
                         continue
+                    recognised = True
                     r = scan_file(full, options, k)
                     merged.findings.extend(r.findings)
                     merged.files_scanned += r.files_scanned
                     merged.instructions_scanned += r.instructions_scanned
+            # A folder that cannot be listed is a finding already.
+            if not recognised and len(merged.findings) == before:
+                merged.unmatched_folders.append(p)
             continue
         r = scan_file(p, options, kind)
         merged.findings.extend(r.findings)
@@ -217,6 +229,7 @@ def scan_paths(paths: Iterable[str], options: Options,
 
 
 __all__ = [
+    "FOLDER_NAMES",
     "classify_filename",
     "classify_content",
     "scan_text",

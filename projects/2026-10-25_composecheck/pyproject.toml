@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "composecheck"
-version = "0.2.1"
+version = "0.2.2"
 description = "Static hardening linter for Dockerfile and docker-compose files - 22 posture rules against CIS Docker Benchmark, NIST SP 800-190, OWASP Docker Security Cheat Sheet, and CWE."
 readme = "README.md"
 license = "MIT"

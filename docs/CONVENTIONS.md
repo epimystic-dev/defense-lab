@@ -23,7 +23,8 @@ This page is what CI and the publish gate hold a project to.
 - Results on **stdout**, diagnostics on **stderr**, so `--json` output can be piped unread.
 - `rc == 0` means clean. Non-zero means the caller should look: findings, unreadable input,
   or an internal error. Linters use 1 for warnings only and 2 for any HIGH finding or
-  unreadable input.
+  unreadable input. The verdict `unknown` (nothing was checked, or the input does not
+  settle the question) gives 1, or 2 with `--strict`.
 - Linters also accept `--json`, `--strict`, `--include-info` and `--disable <RULE>`.
 
 ## Invariants for every kind

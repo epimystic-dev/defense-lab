@@ -45,8 +45,8 @@ python -m composecheck Dockerfile
 # Scan one compose file:
 python -m composecheck docker-compose.yml
 
-# Scan a directory (every file whose name matches a Dockerfile or
-# compose-file pattern is picked up):
+# Scan a directory with its subfolders (only files with one of the
+# names listed below are read):
 python -m composecheck ./deploy/
 
 # Force a file to be treated as a given kind (useful when the file
@@ -68,9 +68,23 @@ python -m composecheck --only  DC-001   docker-compose.yml
 The CLI exits:
 
 - `0` healthy
-- `1` needs-attention (MEDIUM findings only, or INFO under `--strict`)
+- `1` needs-attention (MEDIUM findings only, or INFO under `--strict`),
+  or unknown (no file was checked, because no file name in the folder
+  was recognised); under `--strict`, unknown gives `2`
 - `2` unhealthy (any HIGH finding, or unreadable input), and for a
   usage error or an internal error, which prints one line on stderr
+
+A directory scan reads files with these names, in upper or lower case:
+
+- `Dockerfile`, `Containerfile`, `Dockerfile.*` and `*.Dockerfile`
+- `compose.yml`, `compose.override.yml`, `docker-compose.yml`,
+  `docker-compose.*.yml` and `*.compose.yml`, all of them also with the
+  ending `.yaml`
+
+Files with other names, such as `stack.yaml` or `compose.prod.yml`, are
+passed over, and `--as` does not change that. If no name in a folder is
+recognised, the text report says so. To check a file with another name,
+name the file itself.
 
 Results go to stdout; diagnostics go to stderr, so `--json` output can
 be piped into another tool unread. `--disable` and `--only` accept only
@@ -186,6 +200,14 @@ adds an INFO line to a scanned override file (see below).
 - **DC-012 (not evaluated)**: a file that relies on `x-` templates and
   merge keys gives one finding per service. Use `--disable DC-012` if
   you accept that part of the file is not checked.
+
+## Changes in 0.2.2
+
+- When no file name in a folder is recognised, the text report says so
+  in one line and lists the names that a directory scan reads. Before,
+  it gave only the verdict, or nothing at all when other files were
+  checked in the same run. Verdicts, exit codes and the JSON output are
+  unchanged.
 
 ## Changes in 0.2.1
 

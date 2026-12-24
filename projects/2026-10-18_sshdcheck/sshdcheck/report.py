@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import TextIO
 
+from .scanner import FOLDER_NAMES
 from .types import ScanResult, Severity
 
 
@@ -41,12 +42,24 @@ def _visible(text: str) -> str:
     return "".join(out)
 
 
+def _write_unmatched(result: ScanResult, stream: TextIO) -> None:
+    """Say in one line which folders gave nothing to check, and why."""
+    if result.unmatched_folders:
+        stream.write(
+            "no file name recognised in "
+            + _visible(", ".join(result.unmatched_folders))
+            + "; a folder scan reads " + FOLDER_NAMES
+            + "; to check another file, name the file itself\n"
+        )
+
+
 def write_text(result: ScanResult, stream: TextIO) -> None:
     """Emit a human-readable report. Each finding occupies up to three
     lines (header, hint, citation) so grep-based CI pipelines can anchor
     on the rule-id line.
     """
     if not result.findings:
+        _write_unmatched(result, stream)
         stream.write(
             "sshdcheck: " + result.verdict.value
             + "; files=" + str(result.files_scanned)
@@ -72,6 +85,7 @@ def write_text(result: ScanResult, stream: TextIO) -> None:
                 stream.write("    hint: " + _visible(f.hint) + "\n")
             if f.citation:
                 stream.write("    cite: " + _visible(f.citation) + "\n")
+    _write_unmatched(result, stream)
     stream.write(
         "sshdcheck: " + result.verdict.value
         + "; files=" + str(result.files_scanned)

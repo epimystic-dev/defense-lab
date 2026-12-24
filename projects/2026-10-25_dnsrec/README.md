@@ -289,10 +289,18 @@ understood (their number and the first of them).
 - **DKIM-004 skipped on non-RSA keys**: an ed25519 selector will not
   fire DKIM-004 (bit-length does not apply). This is intentional per
   RFC 8463.
-- **DMARC-010 misfires on wildcard apex zones**: if your zone file
-  uses `*.<domain>._dmarc` for sub-domain delegation, dnsrec treats
-  the owner literally. Dis-shape fixes vary by provider; verify at
-  the apex record.
+- **DMARC-010 on wildcards and alias targets**: dnsrec reads the owner
+  literally, so a policy at any name other than `_dmarc.<domain>` is
+  reported, even when receivers get it. They get it when a wildcard such as
+  `*.example.invalid` answers for `_dmarc.<domain>`, or when
+  `_dmarc.<domain>` is an alias (CNAME) that leads to the record. The
+  wildcard `*._dmarc.example.invalid` answers only for names below
+  `_dmarc.example.invalid`, so receivers get its policy only through such
+  an alias. Look up `dig +short TXT _dmarc.<domain>` for the domain that
+  the policy is meant for. If this record is printed, the finding is false;
+  use `--disable DMARC-010`, which switches the rule off for every record
+  of the run. If nothing is printed, receivers do not find the record;
+  publish it at `_dmarc.<domain>`.
 
 ## A tool like this exists because
 
