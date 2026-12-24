@@ -142,12 +142,14 @@ class ReachTests(unittest.TestCase):
                 ("Address 0.0.0.0/0,::/0", EVERYONE),
                 ("User * Host * Address *", EVERYONE),
                 ("User * # note", EVERYONE), ("all # don't", ALL),
-                # Older versions read these as "User *", newer ones refuse.
-                ("User = *", EVERYONE), ("User =*", EVERYONE),
+                ("User ?*", EVERYONE), ("User *?", EVERYONE),
+                # Up to 9.8 these mean "User *", later they do not.
+                ("User = *", SOME), ("User =*", SOME), ("User= *", SOME),
                 # Up to 9.8 the quotes belong to the pattern.
                 ("User '*'", SOME), ("'all'", SOME), ("User \\*", SOME),
                 ("User *,!root", SOME), ("User !root,*", SOME),
-                ("User a*", SOME), ("User ?*", SOME), ("User", SOME),
+                ("User a*", SOME), ("User ??*", SOME), ("User ?", SOME),
+                ("User", SOME), ("User =", SOME), ("User ''", SOME),
                 ("Address 0.0.0.0/0", SOME), ("Address ::/0", SOME),
                 ("Address 0.0.0.0/0,::/0,!10.0.0.0/8", SOME),
                 ("User * Group git", SOME), ("LocalPort 22", SOME),

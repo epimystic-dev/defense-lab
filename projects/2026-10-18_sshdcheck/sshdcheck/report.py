@@ -61,8 +61,8 @@ def _write_notes(result: ScanResult, stream: TextIO) -> None:
     if result.files_not_loaded:
         more = len(result.files_not_loaded) - _MANY
         stream.write(
-            "not judged, because no Include line that was followed loads"
-            " them: "
+            "not judged, because the main file does not load them, as far"
+            " as its Include lines were followed: "
             + _visible(", ".join(result.files_not_loaded[:_MANY]))
             + (" and " + str(more) + " more; --json names them"
                if more > 0 else "") + "\n"

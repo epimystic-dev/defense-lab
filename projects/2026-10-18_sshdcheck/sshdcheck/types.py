@@ -107,8 +107,8 @@ class ScanResult:
     # "unknown" at best.
     includes_not_followed: List[NotFollowed] = field(default_factory=list)
     match_blocks_not_judged: List[MatchBlock] = field(default_factory=list)
-    # Files in sshd_config.d that no Include line loads, as far as these
-    # were followed.
+    # Files in sshd_config.d that the main file does not load, as far as its
+    # Include lines were followed, and files that only a copy of it loads.
     files_not_loaded: List[str] = field(default_factory=list)
     # Folders sshd_config.d whose main file was not read, and the settings
     # that the files in them leave open.

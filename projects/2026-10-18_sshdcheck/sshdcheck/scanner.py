@@ -4,6 +4,7 @@ the verdict.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from dataclasses import replace
@@ -11,7 +12,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ._walk import _is_junction, _opens_another, walk
 from .include import SSH_FOLDER, Config, Saved, read_config, read_drop_ins
-from .parse import SOME
+from .parse import SOME, is_unclear
 from .rules import is_effective_output, run_all
 from .textio import UnreadableText, read_text
 from .types import (
@@ -132,6 +133,16 @@ def _reading_problems(config: Config, options: Options) -> List[Finding]:
             directive=d.keyword, line=d.line, path=d.path,
             hint="write Include " + better,
         ))
+    for d in config.directives:
+        if is_unclear(d):
+            out.append(Finding(
+                rule_id="SSH-000", severity=Severity.MEDIUM,
+                message="this block applies to every connection in some"
+                        " versions of OpenSSH and not in others",
+                directive=d.keyword, line=d.line, path=d.path,
+                hint="write the line without quotes, backslashes and blanks"
+                     " around =, for example Match User *",
+            ))
     if config.stopped is not None:
         d, reason, hint = config.stopped
         out.append(Finding(
@@ -258,7 +269,8 @@ class _Run:
         folder = os.path.dirname(path) or os.curdir
         if _is_drop_in_folder(folder):
             group = self.drop_ins.setdefault(self.key(folder), {})
-            group.setdefault(self.key(path), (path, top))
+            if not top or self.key(path) not in group:
+                group[self.key(path)] = (path, top)
         elif not top:
             self.mains[self.key(path)] = (path, top)
         else:
@@ -276,6 +288,11 @@ class _Run:
                 _unreadable(e.filename or top, "folder", e, named=True))
 
         for root, dirs, files in walk(top, locked):
+            if not os.access(root, os.X_OK):
+                # Its names can be listed, but nothing in it can be read.
+                locked(PermissionError(
+                    errno.EACCES, os.strerror(errno.EACCES), root))
+                continue
             dirs.sort(key=os.fsencode)
             for name in list(dirs):
                 # A folder inside is found under its own name.
@@ -351,11 +368,13 @@ class _Run:
 
     def is_copy(self, key: str) -> bool:
         """True for sshd_config.bak and the like, next to the file that
-        sshd reads. A file that the user named is judged as a whole.
+        sshd reads. A file that the user named is judged as a whole, and so
+        is one with another name, which can belong to a second sshd.
         """
         path, top = self.mains[key]
         folder, name = os.path.split(path)
-        return (bool(top) and name != MAIN_NAME
+        return (bool(top)
+                and name.startswith(tuple(MAIN_NAME + c for c in ".~-"))
                 and self.key(os.path.join(folder, MAIN_NAME)) in self.loaded)
 
     def judge_copy(self, path: str, text: str, config: Config) -> ScanResult:
@@ -371,7 +390,9 @@ class _Run:
                          if f.rule_id == "SSH-016"]
         return ScanResult(
             findings=findings, files=[path],
-            directives_scanned=sum(d.path == path for d in config.directives))
+            directives_scanned=sum(d.path == path for d in config.directives),
+            files_not_loaded=[
+                p for p in config.files[1:] if self.is_left(p)])
 
     def judge_mains(self) -> None:
         parts = {
@@ -418,18 +439,27 @@ class _Run:
             os.path.dirname(os.path.abspath(folder)), MAIN_NAME)
         ) in self.loaded
 
-    def judge_drop_ins(self) -> None:
-        def left(path: str) -> bool:
-            return (self.key(path) not in self.covered
-                    and self.identity(path) not in self.covered)
+    def is_left(self, path: str) -> bool:
+        """True if no main file that was judged loads the file."""
+        return (self.key(path) not in self.covered
+                and self.identity(path) not in self.covered)
 
+    def judge_drop_ins(self) -> None:
         for folder in sorted(set(self.drop_ins) | set(self.others)):
             entries = [e for e in self.drop_ins.get(folder, {}).values()
-                       if left(e[0])]
+                       if self.is_left(e[0])]
             entries.sort(key=lambda e: os.fsencode(os.path.basename(e[0])))
-            others = [p for p in self.others.get(folder, ()) if left(p)]
+            others = [p for p in self.others.get(folder, ())
+                      if self.is_left(p)]
             if self.main_beside(folder):
-                others = [p for p, _top in entries] + others
+                there = []
+                for path, _top in entries:
+                    if os.path.lexists(path):
+                        there.append(path)
+                    else:
+                        self.fail(path, FileNotFoundError(
+                            errno.ENOENT, os.strerror(errno.ENOENT), path))
+                others = there + others
             elif entries:
                 self.judge_alone(entries)
             elif others:

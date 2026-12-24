@@ -244,9 +244,11 @@ def tokenize_line(line: str) -> Optional[Tuple[str, List[str]]]:
 
 
 def _all_names(patterns: str) -> bool:
-    """True if a pattern list accepts every name."""
+    """True if a pattern list accepts every name. No name is empty, so
+    ``?*`` does too.
+    """
     parts = patterns.split(",")
-    return (any(p and not p.strip("*") for p in parts)
+    return (any("*" in p and p.replace("*", "") in ("", "?") for p in parts)
             and not any(p.startswith("!") for p in parts))
 
 
@@ -277,26 +279,37 @@ def reach_of(args: Sequence[str]) -> str:
         return SOME
     while words:
         name, equals, patterns = words.pop(0).partition("=")
-        if not equals:
-            patterns = words.pop(0) if words else ""
-            if patterns.startswith("="):
-                # "User = *" holds for everyone up to OpenSSH 9.8. Later
-                # versions refuse it.
-                patterns = patterns[1:] or (words.pop(0) if words else "")
+        if not equals and words:
+            patterns = words.pop(0)
+            equals = patterns[:1] if patterns.startswith("=") else ""
+            patterns = patterns[len(equals):]
+        if equals and not patterns and words:
+            patterns = words.pop(0)
         accepts = _CRITERIA.get(name.lower())
         if accepts is None or not accepts(patterns):
             return SOME
     return EVERYONE
 
 
-def _depends_on_version(match_line: str) -> bool:
+def _depends_on_version(match_line: str, args: Sequence[str]) -> bool:
     """Up to OpenSSH 9.8 a single quote or a backslash in a Match line is a
-    part of the pattern, and later it is not. Then nobody can say whom the
+    part of the pattern, and later it is not. With ``=`` it is the other
+    way round if a blank stands beside it. Then nobody can say whom the
     line means.
     """
     rest = _split_keyword(match_line.lstrip(_LEADING))[1]
     before_comment = re.split(r"(?:^|[ \t])#", rest, maxsplit=1)[0]
-    return "'" in before_comment or "\\" in before_comment
+    return ("'" in before_comment or "\\" in before_comment
+            or any(a.startswith("=") or a.endswith("=") for a in args))
+
+
+def is_unclear(d: "Directive") -> bool:
+    """True for a Match line that some versions of OpenSSH apply to every
+    connection and others do not.
+    """
+    return (d.keyword == "Match" and d.reach == SOME
+            and reach_of(d.args) != SOME
+            and _depends_on_version(d.raw, d.args))
 
 
 def _narrow(outer: str, inner: str) -> str:
@@ -334,7 +347,8 @@ def parse_text(
         args = tuple(tokens[1])
         value = " ".join(args)
         if keyword == "Match":
-            reach = SOME if _depends_on_version(physical) else reach_of(args)
+            reach = (SOME if _depends_on_version(physical, args)
+                     else reach_of(args))
             if inside is not None:
                 reach = _narrow(inside.reach, reach)
             block = Directive(
@@ -442,6 +456,7 @@ __all__ = [
     "SOME",
     "Directive",
     "parse_text",
+    "is_unclear",
     "reach_of",
     "tokenize_line",
     "canonical_keyword",

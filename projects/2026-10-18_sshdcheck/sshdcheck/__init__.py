@@ -9,7 +9,7 @@ Zero dependencies. Python 3.9+.
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 from .rules import REGISTRY, Check, Rule
 from .types import Finding, Options, ScanResult, Severity, Verdict

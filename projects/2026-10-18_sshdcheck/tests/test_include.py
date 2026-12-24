@@ -585,6 +585,64 @@ class FolderScanTests(TreeCase):
         r = self.scan(self.path("sshd_config.dpkg-dist"))
         self.assertEqual(
             self.brief(r, "SSH-003"), [("SSH-003", "HIGH", "a.conf", 1)])
+        # What only a copy loads is named wherever it lies.
+        self.write({"sshd_config.sftp": "Include sftp.d/*\n" + HEALTHY,
+                    "sftp.d/x": "PermitEmptyPasswords yes\n"})
+        r = self.scan(self.ssh)
+        self.assertEqual(r.files_not_loaded, [
+            self.path("sshd_config.d/a.conf"), self.path("sftp.d/x")])
+
+    def test_the_main_file_of_a_second_sshd(self):
+        for name in ("sshd_config_sftp", "sftp-sshd.conf"):
+            self.write({
+                "sshd_config": HEALTHY,
+                name: "Include sftp.d/*.conf\nInclude none.conf\n" + HEALTHY,
+                "sftp.d/x.conf": "PermitEmptyPasswords yes\n"})
+            r = self.scan(self.ssh)
+            self.assertEqual(
+                self.brief(r, "SSH-003"), [("SSH-003", "HIGH", "x.conf", 1)])
+            self.assertEqual(len(r.includes_not_followed), 1)
+            os.remove(self.path(name))
+
+    def test_a_named_drop_in_file_that_is_not_there(self):
+        self.write({"sshd_config": DROP_INS + HEALTHY,
+                    "sshd_config.d/a.conf": "MaxSessions 3\n"})
+        for path in (self.main, self.ssh):
+            r = self.scan(path, self.path("sshd_config.d/99-hardening.conf"))
+            self.assertEqual(
+                self.brief(r), [("SSH-000", "HIGH", "99-hardening.conf", 0)])
+            self.assertIn("No such file", r.findings[0].message)
+
+    def test_the_block_around_an_include_line(self):
+        self.write({"weak.conf": "PermitEmptyPasswords yes\n"})
+        for criteria, count in (("User git", 0), ("all", 1), ("User *", 1)):
+            self.write({"sshd_config": HEALTHY + "Match " + criteria
+                        + "\nInclude weak.conf\n"})
+            r = self.scan()
+            self.assertEqual(len(self.brief(r, "SSH-003")), count)
+            self.assertEqual(len(r.match_blocks_not_judged), 1 - count)
+
+    def test_a_file_in_place_of_the_folder(self):
+        # In a copy it can hold the target of a link.
+        self.write({"sshd_config": DROP_INS + HEALTHY,
+                    "sshd_config.d": "../shared/sshd_config.d"})
+        for options in ({}, {"root": self.top}):
+            r = self.scan(**options)
+            self.assertEqual((r.verdict, r.findings), (Verdict.UNKNOWN, []))
+            self.assertIn("is a file; in a copy it can stand for a link",
+                          r.includes_not_followed[0].reason)
+
+    def test_a_folder_that_can_be_listed_but_not_entered(self):
+        self.write({"a/sshd_config": HEALTHY, "b/x/sshd_config": "x"})
+        real = os.access
+
+        def access(path, mode):
+            return os.path.basename(path) != "b" and real(path, mode)
+
+        with mock.patch.object(os, "access", access):
+            r = self.scan(self.ssh)
+        self.assertEqual(self.brief(r, "SSH-000"), [
+            ("SSH-000", "HIGH", "b", 0)])
 
     def test_drop_in_files_that_the_main_file_does_not_load(self):
         self.write({"sshd_config": HEALTHY,
@@ -596,7 +654,7 @@ class FolderScanTests(TreeCase):
                 self.path("sshd_config.d/b.conf.off")]
         self.assertEqual(r.files_not_loaded, both)
         _rc, out, _err = support.run_cli([self.ssh])
-        self.assertIn("no Include line that was followed loads them: "
+        self.assertIn("as far as its Include lines were followed: "
                       + ", ".join(both) + "\n", out)
         # It is named too if a line that was not followed may load it.
         self.write({"sshd_config": "Include sshd_config.d/[[:alpha:]]*\n"

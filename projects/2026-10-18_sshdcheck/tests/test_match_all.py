@@ -95,6 +95,27 @@ class EveryoneTests(unittest.TestCase):
             _brief(r), [("SSH-005", "MEDIUM", self.first + 3)])
 
 
+    def test_a_line_that_not_every_version_takes_for_everyone(self):
+        good = HEALTHY.replace(
+            "PasswordAuthentication no", "PasswordAuthentication yes")
+        for criteria in ("User '*'", "User = *", "User =*", "User= *",
+                         "'all'", "Host '*' User *"):
+            with self.subTest(criteria=criteria):
+                line = "Match " + criteria + "\n"
+                # Some versions apply the weak block, others do not.
+                r = _scan(HEALTHY + line + WEAK_BLOCK)
+                self.assertEqual(
+                    _brief(r), [("SSH-000", "MEDIUM", self.first)])
+                self.assertEqual(len(r.match_blocks_not_judged), 1)
+                # A good block does not repair the global part.
+                r = _scan(good + line + "PasswordAuthentication no\n")
+                self.assertEqual(_brief(r)[0][:2], ("SSH-002", "HIGH"))
+        for criteria in ("User 'a b'", "User = git", "Group '*x'"):
+            with self.subTest(criteria=criteria):
+                r = _scan(HEALTHY + "Match " + criteria + "\n" + WEAK_BLOCK)
+                self.assertEqual(r.findings, [])
+
+
 class ReportTests(unittest.TestCase):
     def test_the_counter_in_both_reports(self):
         _folder, path = support.write_temp(

@@ -384,10 +384,17 @@ class Saved:
                 if not wild:
                     names = [_literal(part)]
                 else:
+                    named = not listed
                     listed = True
                     try:
                         names = self._listing(self.here(folder))
-                    except (FileNotFoundError, NotADirectoryError):
+                    except FileNotFoundError:
+                        continue
+                    except NotADirectoryError:
+                        if named and not self.live:
+                            out.reasons.append(
+                                self.here(folder) + " is a file; in a copy"
+                                " it can stand for a link to a folder")
                         continue
                     except OSError as e:
                         out.errors.append(("folder", e))

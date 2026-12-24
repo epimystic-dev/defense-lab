@@ -69,7 +69,9 @@ is called and wherever it leads.
 
 A file that another one includes is judged as a part of that one. A copy
 such as `sshd_config.bak` next to `sshd_config` is judged too, although
-sshd does not read it; what its `Include` lines load is not reported.
+sshd does not read it; a file that only the copy loads is named, but not
+judged. Any other name, such as `sshd_config_sftp`, can belong to a second
+sshd and is judged with everything that it includes.
 
 INFO findings are shown only with `--include-info` or `--strict`.
 
@@ -146,7 +148,9 @@ The settings in a `Match` block override the global ones for the
 connections that satisfy it. sshdcheck judges a block that every
 connection satisfies: `Match all`, or only `User`, `Group`, `Host`,
 `Address` and `LocalAddress` with `*` (for addresses also
-`0.0.0.0/0,::/0`). The finding then names the block.
+`0.0.0.0/0,::/0`). The finding then names the block. Some lines hold for
+every connection only in some versions of OpenSSH: `User '*'` since 9.9,
+`User = *` up to 9.8. That is an SSH-000 MEDIUM finding.
 
 All other blocks are listed and counted as `match-blocks-not-judged` in
 the last line. They do not change the verdict. Look at them yourself:
@@ -177,12 +181,13 @@ example, still holds `umac-64@openssh.com` and `hmac-sha1`.
 `directives_scanned`, `findings`, `error`, and since 0.3.0 `files` (every
 file that was read), `includes_not_followed` (`path`, `line`, `pattern`,
 `reason`), `match_blocks_not_judged` (`path`, `line`, `criteria`),
-`files_not_loaded` (files in `sshd_config.d` that no `Include` line loads,
-as far as these were followed), `main_file_not_read` (folders
-`sshd_config.d` whose main file was not read), `settings_left_open` (what
-the files in them do not set), `unmatched_folders` (folders in which no
-file name was recognised) and `effective_output` (files that hold the
-output of `sshd -T`).
+`files_not_loaded` (files in `sshd_config.d` that the main file does not
+load, as far as its `Include` lines were followed, and files that only a
+copy of it loads), `main_file_not_read` (folders `sshd_config.d` whose
+main file was not read), `settings_left_open` (what the files in them do
+not set), `unmatched_folders` (folders in which no file name was
+recognised) and `effective_output` (files that hold the output of
+`sshd -T`).
 
 ## Rules
 
@@ -306,6 +311,19 @@ be disabled.
   leaves the default verdict healthy. If your policy forbids every form
   of root login, use `--only SSH-001` with `--strict`; the exit code is
   then 1.
+
+## Changed verdicts in 0.3.1
+
+- A file such as `sshd_config_sftp` next to `sshd_config` is judged with
+  the files that it includes. Version 0.3.0 took it for a copy.
+- A `Match` line that only some versions of OpenSSH apply to every
+  connection is MEDIUM, such as `User '*'` or `User = *`. `User ?*` counts
+  as everyone.
+- A named file in `sshd_config.d` that does not exist is SSH-000 HIGH
+  again, as before 0.3.0.
+- A file in the place of the folder `sshd_config.d` turns `healthy` into
+  `unknown`, because in a copy it can stand for a link. A folder that can
+  be listed but not entered is SSH-000 HIGH.
 
 ## Changed verdicts in 0.3.0
 
